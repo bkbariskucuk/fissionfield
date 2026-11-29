@@ -90,7 +90,7 @@ def register(image, extracted, data):
     content = f'''[Desktop Entry]
 Type=Application
 Name={app_name}
-Comment=Serpent reactor modelling and analysis
+Comment=Reactor Modelling
 Exec={exec_argument(image)} %F
 Icon={desktop_string(icon)}
 Terminal=false

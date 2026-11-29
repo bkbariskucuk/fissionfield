@@ -1,8 +1,9 @@
-# Fissionfield v1.4.80.95
+# Fissionfield v2.4.81.96 — Açık Beta
 
-- **Moderation sweep** runs from Automation. Compare pitch or moderator-to-fuel volume ratio in full-core, reflective-assembly and periodic-lattice studies. Analysis shows measured points, uncertainty, interpolation and recorded trial conditions.
-- **Moderator temperature coefficient (MTC)** runs nominal and hot Serpent branches in one invocation per trial. The chart and MTC share the verified nominal result. If the hot branch fails, the verified nominal point remains available.
-- **Analysis charts and tables** include optional p/f overlays, factor notation and measurement details. The tables expand and collapse, and chart transitions respect the reduced-motion setting.
-- **Workspace** scrolls truncated filenames on hover.
+Fissionfield v2 açık beta, Serpent 2 ile çalışan kor modelleme, görselleştirme ve analiz araçlarını daha geniş bir kullanıcı kitlesine açıyor.
 
-Linux x86_64 · GLIBC 2.31 baseline. Make `Fissionfield.AppImage` executable and open it. Simulation requires a separate Serpent installation.
+- **Telemetry** paneli hesap, cihaz ve lisans bilgilerini bir araya getiriyor. Cihaz kotası, toplu panel kısıtları ve planlı duyurular tarayıcıdan yönetilebiliyor.
+- **Gizlilik Tercihleri** üzerinden dört ana ekranda geçirilen yaklaşık günlük süreleri paylaşmayı seçebilirsiniz. Paylaşım varsayılan olarak kapalı.
+- **Kullanıcı Sözleşmesi** cihaz kotasını ve isteğe bağlı ekran süresi paylaşımını Türkçe ve İngilizce açıklıyor.
+
+[Kurulum ve sistem gereksinimleri](https://github.com/bkbariskucuk/fissionfield#kubuntu--linux-kurulumu) · Linux x86_64 · GLIBC 2.31
