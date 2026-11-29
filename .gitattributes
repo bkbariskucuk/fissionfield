@@ -1,1 +1,2 @@
+# Use the Graphify merge driver for the generated graph when tracked.
 graphify-out/graph.json merge=graphify

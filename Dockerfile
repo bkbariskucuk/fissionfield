@@ -1,3 +1,4 @@
+# Build the Fissionfield Telemetry service image.
 FROM python:3.11-slim
 
 WORKDIR /app

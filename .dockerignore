@@ -1,3 +1,4 @@
+# Keep local files, credentials and desktop artifacts out of the Telemetry build context.
 __pycache__
 *.pyc
 .git

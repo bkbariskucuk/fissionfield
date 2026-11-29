@@ -1,3 +1,4 @@
+# Fissionfield Telemetry deployment blueprint.
 services:
   - type: web
     name: serpent-studio

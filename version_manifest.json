@@ -1,12 +1,12 @@
 {
-  "latest_version": "v1.3.73.88",
+  "latest_version": "v1.4.80.95",
   "min_supported_version": "v0.2.50.00",
   "mandatory": false,
-  "release_date": "2026-10-30",
-  "release_title": "Serpent Studio v1.3.73.88",
-  "release_notes": "Serpent Studio v1.3.73.88",
-  "sha256": "e03ebf5c5971f58a9b4712cf0a5bdec8744bf4ccaaeab09e5284953251321e59",
-  "file_size_bytes": 144325112,
-  "download_url": "https://github.com/bkbariskucuk/serpent-studio/releases/download/v1.3.73.88/Serpent.Studio.AppImage",
-  "zsync_url": "https://github.com/bkbariskucuk/serpent-studio/releases/download/v1.3.73.88/Serpent.Studio.AppImage.zsync"
+  "release_date": "2026-11-27",
+  "release_title": "Fissionfield v1.4.80.95",
+  "release_notes": "Moderation Sweep and MTC",
+  "sha256": "5636ea4e82cea7ea85e11f0102c9ef06c21b0bcd9042276377b158d343e0181c",
+  "file_size_bytes": 157542904,
+  "download_url": "https://github.com/bkbariskucuk/fissionfield/releases/download/v1.4.80.95/Fissionfield.AppImage",
+  "zsync_url": "https://github.com/bkbariskucuk/fissionfield/releases/download/v1.4.80.95/Fissionfield.AppImage.zsync"
 }
