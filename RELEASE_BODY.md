@@ -1,4 +1,7 @@
-# Fissionfield v2.4.81.96 — Açık Beta
+# Fissionfield v2.4.82.97 — Açık Beta
+
+- Etkileşimli uygulama rehberi, erişilebilir ekranları ve modelleme araçlarını adım adım tanıtır.
+- Dosya araması, editör mini haritası ve büyük uyumluluk raporları hızlandırıldı. Demet inceleyicisi, tema geçişleri ve tanı ekranları düzeltildi.
 
 Fissionfield v2 açık beta, Serpent 2 ile çalışan kor modelleme, görselleştirme ve analiz araçlarını daha geniş bir kullanıcı kitlesine açıyor.
 
