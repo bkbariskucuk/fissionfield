@@ -1,12 +1,12 @@
 {
-  "latest_version": "v1.4.80.95",
+  "latest_version": "v2.4.85.100",
   "min_supported_version": "v0.2.50.00",
   "mandatory": false,
-  "release_date": "2026-11-27",
-  "release_title": "Fissionfield v1.4.80.95",
-  "release_notes": "Moderation Sweep and MTC",
-  "sha256": "5636ea4e82cea7ea85e11f0102c9ef06c21b0bcd9042276377b158d343e0181c",
-  "file_size_bytes": 157542904,
-  "download_url": "https://github.com/bkbariskucuk/fissionfield/releases/download/v1.4.80.95/Fissionfield.AppImage",
-  "zsync_url": "https://github.com/bkbariskucuk/fissionfield/releases/download/v1.4.80.95/Fissionfield.AppImage.zsync"
+  "release_date": "2026-12-05",
+  "release_title": "Fissionfield v2.4.85.100",
+  "release_notes": "- Telemetry yönetiminden panellerin erişimi istemci sürümüne göre ayarlanabilir.\n- WSL cihaz tanıma ve Linux ile WSL arasında Breeze ikon tutarlılığı iyileştirildi.\n- Katsayı sekmesine MTC ve FTC önayarları, yönlendirmeler ve geri alma desteği eklendi. Grup sabitleri için fiziksel pin konumları seçilebilir.\n- Demetler arası su boşluğu ve girdi önizlemesi iyileştirildi. Şerit ve konsol tercihleri hatırlanır.",
+  "sha256": "baa0c578fc7cb7fe99a5c2cc1f5b055318394767f6d8400e7b7ccadfa1f8a26b",
+  "file_size_bytes": 158915064,
+  "download_url": "https://github.com/bkbariskucuk/serpent-studio/releases/download/v2.4.85.100/Fissionfield.AppImage",
+  "zsync_url": "https://github.com/bkbariskucuk/serpent-studio/releases/download/v2.4.85.100/Fissionfield.AppImage.zsync"
 }
