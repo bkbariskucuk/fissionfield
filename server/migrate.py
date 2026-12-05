@@ -11,15 +11,18 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import tempfile
 import time
 
 from .control_plane import Database
+from .panel_releases import validate_rule
 
 
 TABLE_COLUMNS = {
+    'panel_releases': ('panel', 'threshold', 'before_mode', 'after_mode', 'revision', 'updated_by'),
     'users': ('id', 'username', 'password_hash', 'salt', 'role', 'display_name', 'is_active', 'created_at', 'expires_at', 'restricted_panels'),
     'admin_bootstrap': ('username', 'password_hash', 'salt'),
     'error_reports': ('id', 'username', 'app_version', 'platform', 'exception_type', 'exception_message', 'traceback', 'active_tab', 'recent_logs', 'timestamp'),
@@ -68,7 +71,7 @@ def export_sqlite(source: str, destination: str, *, include_telemetry: bool = Fa
     finally:
         connection.rollback()
         connection.close()
-    snapshot = {'format':'serpent-control-plane', 'version':1, 'exported_at':time.time(),
+    snapshot = {'format':'serpent-control-plane', 'version':2, 'exported_at':time.time(),
                 'sessions_included':False, 'tables':tables}
     validate_snapshot(snapshot)
     _publish_private_snapshot(destination, snapshot)
@@ -77,18 +80,25 @@ def export_sqlite(source: str, destination: str, *, include_telemetry: bool = Fa
 
 def validate_snapshot(snapshot: dict) -> dict:
     if (not isinstance(snapshot, dict) or snapshot.get('format') != 'serpent-control-plane'
-            or snapshot.get('version') != 1 or snapshot.get('sessions_included') is not False):
+            or snapshot.get('version') not in (1, 2) or snapshot.get('sessions_included') is not False):
         raise ValueError('Unsupported snapshot format; active sessions cannot be imported.')
     tables = snapshot.get('tables')
-    if not isinstance(tables, dict) or set(tables) != set(TABLE_COLUMNS):
+    expected = set(TABLE_COLUMNS)
+    if snapshot['version'] == 1:
+        expected.discard('panel_releases')
+    if not isinstance(tables, dict) or set(tables) != expected:
         raise ValueError('Snapshot has unexpected tables.')
     for table, columns in TABLE_COLUMNS.items():
-        rows = tables[table]
+        rows = tables.get(table, [])
         if not isinstance(rows, list):
             raise ValueError('Snapshot rows must be lists.')
         for row in rows:
             if not isinstance(row, dict) or set(row) != set(columns):
                 raise ValueError('Snapshot contains unexpected fields.')
+            if table == 'panel_releases':
+                validate_rule(row['panel'], row['threshold'], row['before_mode'], row['after_mode'])
+                if not isinstance(row['revision'], str) or not re.fullmatch('[a-f0-9]{32}', row['revision']):
+                    raise ValueError('Invalid rule revision.')
     return {table:len(rows) for table, rows in tables.items()}
 
 
@@ -98,7 +108,7 @@ def import_snapshot(snapshot: dict, target: Database) -> dict:
     with target._lock, target._get_conn() as connection:
         if target._backend.postgres:
             connection.execute('SELECT pg_advisory_xact_lock(73657270656)')
-            connection.execute('LOCK TABLE users, sessions, admin_bootstrap, error_reports, scripts IN ACCESS EXCLUSIVE MODE')
+            connection.execute('LOCK TABLE users, sessions, admin_bootstrap, error_reports, scripts, panel_releases IN ACCESS EXCLUSIVE MODE')
         else:
             connection.execute('BEGIN IMMEDIATE')
         for table in (*TABLE_COLUMNS, 'sessions'):
@@ -108,7 +118,7 @@ def import_snapshot(snapshot: dict, target: Database) -> dict:
         for table, columns in TABLE_COLUMNS.items():
             placeholders = ','.join('?' for _ in columns)
             sql = 'INSERT INTO ' + table + ' (' + ','.join(columns) + ') VALUES (' + placeholders + ')'
-            for row in snapshot['tables'][table]:
+            for row in snapshot['tables'].get(table, []):
                 connection.execute(sql, tuple(row[column] for column in columns))
         if target._backend.postgres:
             for table in ('users', 'error_reports', 'scripts'):

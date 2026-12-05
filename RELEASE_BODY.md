@@ -1,9 +1,6 @@
-# Fissionfield v2.4.81.96 — Açık Beta
+# Fissionfield v2.4.85.100
 
-Fissionfield v2 açık beta, Serpent 2 ile çalışan kor modelleme, görselleştirme ve analiz araçlarını daha geniş bir kullanıcı kitlesine açıyor.
-
-- **Telemetry** paneli hesap, cihaz ve lisans bilgilerini bir araya getiriyor. Cihaz kotası, toplu panel kısıtları ve planlı duyurular tarayıcıdan yönetilebiliyor.
-- **Gizlilik Tercihleri** üzerinden dört ana ekranda geçirilen yaklaşık günlük süreleri paylaşmayı seçebilirsiniz. Paylaşım varsayılan olarak kapalı.
-- **Kullanıcı Sözleşmesi** cihaz kotasını ve isteğe bağlı ekran süresi paylaşımını Türkçe ve İngilizce açıklıyor.
-
-[Kurulum ve sistem gereksinimleri](https://github.com/bkbariskucuk/fissionfield#kubuntu--linux-kurulumu) · Linux x86_64 · GLIBC 2.31
+- Telemetry yönetiminden panellerin erişimi istemci sürümüne göre ayarlanabilir.
+- WSL cihaz tanıma ve Linux ile WSL arasında Breeze ikon tutarlılığı iyileştirildi.
+- Katsayı sekmesine MTC ve FTC önayarları, yönlendirmeler ve geri alma desteği eklendi. Grup sabitleri için fiziksel pin konumları seçilebilir.
+- Demetler arası su boşluğu ve girdi önizlemesi iyileştirildi. Şerit ve konsol tercihleri hatırlanır.

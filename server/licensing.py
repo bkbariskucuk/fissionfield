@@ -150,6 +150,7 @@ class LicenseSigner:
         device_fingerprint: str,
         device_limit: int = DEVICE_LIMIT,
         restricted_panels: Optional[list[str]] = None,
+        panel_releases: Optional[dict] = None,
         account_expires_at: Optional[float] = None,
         ttl_seconds: int = LICENSE_TTL_SECONDS,
         now: Optional[float] = None,
@@ -188,6 +189,8 @@ class LicenseSigner:
             "exp": expires_at,
             "jti": secrets.token_hex(16),
         }
+        if panel_releases:
+            payload["panel_releases_v1"] = panel_releases
         header = {"alg": "Ed25519", "typ": "SerpentLicense", "kid": self.key_id}
         header_part = _b64url_encode(
             json.dumps(header, separators=(",", ":"), sort_keys=True).encode("utf-8")

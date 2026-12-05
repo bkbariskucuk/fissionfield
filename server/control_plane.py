@@ -30,12 +30,14 @@ import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
 if __package__:
+    from . import panel_releases
     from .storage import Backend, validate_database_url
     from .licensing import (
         DEVICE_LIMIT, MAX_DEVICE_LIMIT, HEARTBEAT_INTERVAL_SECONDS, LICENSE_TTL_SECONDS,
         LicenseSigner, validate_device_limit, validate_restricted_panels,
     )
 else:
+    import panel_releases
     from storage import Backend, validate_database_url
     from licensing import (
         DEVICE_LIMIT, MAX_DEVICE_LIMIT, HEARTBEAT_INTERVAL_SECONDS, LICENSE_TTL_SECONDS,
@@ -55,10 +57,8 @@ MAX_PASSWORD_HASH_ITERATIONS = 2_000_000
 PASSWORD_HASH_PREFIX = "pbkdf2_sha256$v1$"
 SESSION_MAX_AGE = 90 * 86400
 USAGE_RETENTION_DAYS = 90
-USAGE_PANELS = ("model", "analysis", "design_history", "thermal_hydraulics")
-MANAGED_PANELS = frozenset(("materials", "assembly", "geometry", "control_rods",
-                           "detectors", "coefficients", "analysis_outputs",
-                           "simulation", "settings", "plot", "console", "thermal_hydraulics"))
+USAGE_PANELS = ("model", "analysis", "design_history", "thermal_hydraulics", "surrogate_optimizer")
+MANAGED_PANELS = panel_releases.MANAGED_PANELS
 MAX_REQUEST_BODY = 2 * 1024 * 1024
 REQUEST_TIMEOUT_SECONDS = 15
 MAX_CONCURRENT_REQUESTS = 32
@@ -265,14 +265,21 @@ class TelemetryRateLimiter:
 TELEMETRY_RATE_LIMITER = TelemetryRateLimiter()
 
 
+def _last_error_frame(traceback_str: str) -> Optional[Tuple[str, str, str]]:
+    frames = re.findall(r'File "([^"]+)", line (\d+), in (\w+)', traceback_str or "")
+    if not frames:
+        # Basic diagnostics contain only basename:line in function() frames.
+        frames = re.findall(r'^([^/\\:\r\n]+):(\d+) in ([^\s()]+)\(\)$', traceback_str or "", re.MULTILINE)
+    if frames:
+        path, line_no, name = frames[-1]
+        return os.path.basename(path), line_no, name
+    return None
+
+
 def compute_error_fingerprint(exception_type: str, exception_message: str, traceback_str: str) -> str:
     """Compute a stable hash identifying the unique root failure site for error deduplication."""
-    last_frame = ""
-    if traceback_str:
-        frames = re.findall(r'File "([^"]+)", line (\d+), in (\w+)', traceback_str)
-        if frames:
-            file_path, line_no, func_name = frames[-1]
-            last_frame = f"{os.path.basename(file_path)}:{line_no}:{func_name}"
+    frame = _last_error_frame(traceback_str)
+    last_frame = ":".join(frame) if frame else ""
 
     clean_msg = re.sub(r'0x[0-9a-fA-F]+', '<hex>', exception_message or "")
     clean_msg = re.sub(r'\b\d+\b', '<num>', clean_msg)[:120]
@@ -331,6 +338,7 @@ class Database:
                 # Guard the read-columns / ALTER sequence across local processes.
                 conn.execute("BEGIN IMMEDIATE")
             cursor = conn.cursor()
+            cursor.execute(panel_releases.SCHEMA)
             cursor.execute(f"""
                 CREATE TABLE IF NOT EXISTS users (
                     id {identity},
@@ -483,6 +491,8 @@ class Database:
                 cursor.execute("ALTER TABLE error_reports ADD COLUMN occurrence_count INTEGER DEFAULT 1")
             if "last_seen" not in err_cols:
                 cursor.execute(f"ALTER TABLE error_reports ADD COLUMN last_seen {timestamp_type}")
+            if "first_seen" not in err_cols:
+                cursor.execute(f"ALTER TABLE error_reports ADD COLUMN first_seen {timestamp_type}")
             if "extra_context" not in err_cols:
                 cursor.execute("ALTER TABLE error_reports ADD COLUMN extra_context TEXT DEFAULT '{}'")
             if "affected_users" not in err_cols:
@@ -653,6 +663,16 @@ class Database:
             cur.execute("UPDATE users SET device_limit = ? WHERE id = ?", (device_limit, user["id"]))
             conn.commit()
             return True, "Kayıtlı cihaz sınırı güncellendi."
+
+    def list_panel_releases(self):
+        with self._lock, self._get_conn() as conn:
+            return panel_releases.list_rules(conn)
+
+    def change_panel_release(self, body, author):
+        with self._lock, self._get_conn() as conn:
+            rows = panel_releases.change_rule(conn, body, author)
+            conn.commit()
+            return rows
 
     def set_user_restrictions(self, username: str, restricted_panels: List[str]) -> bool:
         try:
@@ -1081,7 +1101,7 @@ class Database:
             )
             conn.commit()
 
-    def issue_session_license(self, token: str, device_fingerprint: str):
+    def issue_session_license(self, token: str, device_fingerprint: str, client_version=None):
         """Verify, sign and record a live lease under the account transaction.
 
         Reset/revoke/policy mutations take the same account lock. An already
@@ -1126,10 +1146,16 @@ class Database:
                 panels = json.loads(user["restricted_panels"])
                 if not isinstance(panels, list):
                     raise ValueError("Invalid stored panel policy.")
+                if self._backend.postgres:
+                    cur.execute("LOCK TABLE panel_releases IN SHARE MODE")
+                effective, rules = panel_releases.compile_policy(
+                    validate_restricted_panels(panels), panel_releases.list_rules(conn),
+                    session["client_version"] if client_version is None else client_version,
+                )
                 license_token, payload = signer.issue(
                     username=user["username"], role=user["role"], display_name=user["display_name"],
                     device_fingerprint=fingerprint, device_limit=int(user["device_limit"]),
-                    restricted_panels=validate_restricted_panels(panels), account_expires_at=user["expires_at"],
+                    restricted_panels=effective, panel_releases=rules, account_expires_at=user["expires_at"],
                     now=now,
                 )
             except (TypeError, ValueError):
@@ -1319,11 +1345,11 @@ class Database:
         occurrence_increment: int = 1
     ) -> int:
         fp = compute_error_fingerprint(exception_type, exception_message, traceback_str)
-        now = time.time()
         extra_ctx_str = json.dumps(extra_context or {})
         inc = max(1, int(occurrence_increment or 1))
 
         with self._lock, self._get_conn() as conn:
+            now = time.time()
             cur = conn.cursor()
             cur.execute("SELECT id, occurrence_count, username, affected_users FROM error_reports WHERE fingerprint = ? ORDER BY timestamp DESC LIMIT 1", (fp,))
             existing = cur.fetchone()
@@ -1346,6 +1372,7 @@ class Database:
                 cur.execute("""
                     UPDATE error_reports
                     SET occurrence_count = ?,
+                        first_seen = COALESCE(first_seen, timestamp),
                         last_seen = ?,
                         timestamp = ?,
                         recent_logs = ?,
@@ -1362,14 +1389,14 @@ class Database:
             users_json = json.dumps([username] if username else [])
             sql = """
                 INSERT INTO error_reports
-                (username, app_version, platform, exception_type, exception_message, traceback, active_tab, recent_logs, timestamp, fingerprint, occurrence_count, last_seen, extra_context, affected_users, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')
+                (username, app_version, platform, exception_type, exception_message, traceback, active_tab, recent_logs, timestamp, fingerprint, occurrence_count, first_seen, last_seen, extra_context, affected_users, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')
             """
             if self._backend.postgres:
                 sql += " RETURNING id"
             cur.execute(sql, (
                 username, app_version, platform, exception_type, exception_message,
-                traceback_str, active_tab, recent_logs, now, fp, inc, now, extra_ctx_str, users_json
+                traceback_str, active_tab, recent_logs, now, fp, inc, now, now, extra_ctx_str, users_json
             ))
             row_id = cur.fetchone()['id'] if self._backend.postgres else cur.lastrowid
             conn.commit()
@@ -1419,7 +1446,7 @@ class Database:
                     r["occurrence_count"] = 1
                 if not r.get("last_seen"):
                     r["last_seen"] = r.get("timestamp")
-                r["first_seen"] = r.get("timestamp")
+                r["first_seen"] = r.get("first_seen") or r.get("timestamp")
                 if not r.get("status"):
                     r["status"] = "open"
 
@@ -1435,11 +1462,10 @@ class Database:
                 except Exception:
                     r["extra_context_data"] = {}
 
-                tb = r.get("traceback", "")
-                frames = re.findall(r'File "([^"]+)", line (\d+), in (\w+)', tb)
-                if frames:
-                    f_name = os.path.basename(frames[-1][0])
-                    r["call_site"] = f"{f_name}:{frames[-1][1]} in {frames[-1][2]}()"
+                frame = _last_error_frame(r.get("traceback", ""))
+                if frame:
+                    filename, line_no, name = frame
+                    r["call_site"] = f"{filename}:{line_no} in {name}()"
                 else:
                     r["call_site"] = r.get("active_tab") or "-"
 
@@ -1460,8 +1486,7 @@ class Database:
                             grouped[fp]["status"] = r.get("status", "open")
                             if r.get("extra_context_data"):
                                 grouped[fp]["extra_context_data"] = r["extra_context_data"]
-                        if r["timestamp"] < grouped[fp].get("first_seen", float("inf")):
-                            grouped[fp]["first_seen"] = r["timestamp"]
+                        grouped[fp]["first_seen"] = min(grouped[fp]["first_seen"], r["first_seen"])
                         for u in r.get("users", []):
                             if u and u not in grouped[fp]["users"]:
                                 grouped[fp]["users"].append(u)
@@ -1942,17 +1967,18 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
             return auth_header[7:].strip()
         return ""
 
-    def _issue_license_for(self, user: Dict[str, Any], device_fingerprint: str, session_token: str = ""):
+    def _issue_license_for(self, user: Dict[str, Any], device_fingerprint: str, session_token: str = "", client_version=None):
         """A user snapshot alone cannot authorize a new signed lease."""
-        return self.db.issue_session_license(session_token, device_fingerprint)
+        return self.db.issue_session_license(session_token, device_fingerprint, client_version)
 
-    def _license_response_fields(self, user: Dict[str, Any], device_fp: str, session_token: str = "") -> Dict[str, Any]:
+    def _license_response_fields(self, user: Dict[str, Any], device_fp: str, session_token: str = "", client_version=None) -> Dict[str, Any]:
         signer = getattr(self.db, "license_signer", None)
         if not signer or not signer.configured:
             return {}
-        license_token, payload = self._issue_license_for(user, device_fp, session_token)
+        license_token, payload = self._issue_license_for(user, device_fp, session_token, client_version)
         if license_token and payload:
             return {
+                "restricted_panels": payload["restricted_panels"],
                 "license": license_token,
                 "license_expires_at": float(payload["exp"]),
                 "license_jti": payload.get("jti", ""),
@@ -2015,6 +2041,10 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/admin/api/"):
             if not valid or session_data.get("role") != "administrator":
                 self._send_json(401, {"status": "error", "message": "Unauthorized admin access."})
+                return
+
+            if path == "/admin/api/panel-releases":
+                self._send_json(200, {"status": "ok", "rules": self.db.list_panel_releases()})
                 return
 
             if path == "/admin/api/users":
@@ -2209,11 +2239,13 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
             if not token:
                 self._send_json(401, {"status": "error", "message": "Credentials or account status changed. Please sign in again."})
                 return
-            license_fields = self._license_response_fields(user, device_fp, token) if device_fp else {}
-            try:
-                restricted_panels = json.loads(user.get("restricted_panels") or "[]")
-            except Exception:
-                restricted_panels = []
+            license_fields = self._license_response_fields(user, device_fp, token, client_version) if device_fp else {}
+            restricted_panels = license_fields.get("restricted_panels")
+            if restricted_panels is None:
+                restricted_panels, _ = panel_releases.compile_policy(
+                    validate_restricted_panels(json.loads(user.get("restricted_panels") or "[]")),
+                    self.db.list_panel_releases(), client_version,
+                )
             self._send_json(200, {
                 "status": "success",
                 "message": "Authentication successful",
@@ -2263,10 +2295,6 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
                 })
                 return
 
-            try:
-                restricted_panels = json.loads(session_data.get("restricted_panels") or "[]")
-            except Exception:
-                restricted_panels = []
 
             # Acknowledgements for announcements shown in a previous cycle.
             seen_ids = body.get("seen_announcement_ids")
@@ -2282,7 +2310,13 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
                 "display_name": session_data.get("display_name", ""),
                 "device_limit": int(session_data["device_limit"]),
             }
-            license_fields = self._license_response_fields(license_user, device_fp, token) if device_fp else {}
+            license_fields = self._license_response_fields(license_user, device_fp, token, client_version) if device_fp else {}
+            restricted_panels = license_fields.get("restricted_panels")
+            if restricted_panels is None:
+                restricted_panels, _ = panel_releases.compile_policy(
+                    validate_restricted_panels(json.loads(session_data.get("restricted_panels") or "[]")),
+                    self.db.list_panel_releases(), client_version,
+                )
             usage_accepted = False
             if "panel_usage" in body and device_fp and session_data.get("device_id"):
                 try:
@@ -2332,7 +2366,7 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
                 "device_limit": int(session_data["device_limit"]),
             }
             try:
-                license_fields = self._license_response_fields(license_user, device_fp, result) if device_fp else {}
+                license_fields = self._license_response_fields(license_user, device_fp, result, body.get("client_version", "")) if device_fp else {}
             except RequestError as exc:
                 self._send_json(exc.status, {
                     "status": "error", "code": "authorization_changed", "password_changed": True,
@@ -2448,6 +2482,17 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/admin/api/"):
             if not valid or session_data.get("role") != "administrator":
                 self._send_json(401, {"status": "error", "message": "Unauthorized admin access."})
+                return
+
+            if path == "/admin/api/panel-releases":
+                try:
+                    rows = self.db.change_panel_release(body, session_data["username"])
+                except panel_releases.RuleConflict as exc:
+                    self._send_json(409, {"status": "error", "message": str(exc)})
+                except ValueError as exc:
+                    self._send_json(400, {"status": "error", "message": str(exc)})
+                else:
+                    self._send_json(200, {"status": "ok", "rules": rows})
                 return
 
             if path == "/admin/api/users/create":
@@ -3339,6 +3384,25 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     .form-actions { flex-wrap: wrap; justify-content: flex-end; }
     .form-label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--text-soft); }
     .admin-dialog { margin: auto; padding: 22px; width: min(92vw, 650px); max-height: 88vh; overflow: auto; color: var(--text-main); background: #fff; border: 1px solid var(--border-stone); border-radius: 16px; box-shadow: var(--shadow-lg); }
+    #releaseFields { border:0; padding:0; margin:0; display:grid; gap:14px; min-width:0; }
+    .release-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); gap:12px; }
+    .release-grid input,.release-grid select { width:100%; min-height:38px; border:1px solid #94a3b8; border-radius:7px; padding:7px; background:white; color:#183449; font:inherit; }
+    .release-preview { background:#edf6fb; color:#143a54; padding:14px; border-radius:9px; line-height:1.55; }
+    .release-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+    #releaseSave { margin-left:auto; background:#075985; color:#fff; box-shadow:none; }
+    #releaseSave:disabled { background:#e2e8f0; color:#475569; cursor:not-allowed; }
+    #releaseDelete { color:#9f2424; }
+    #releaseDialog .btn { font-size:13px; padding:7px 12px; }
+    #releasePreview { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:6px 0; font-size:14px; }
+    #releasePreview span { display:flex; flex-direction:column; background:white; border:1px solid #c5dbe6; padding:6px 10px; border-radius:6px; overflow-wrap:anywhere; }
+    #releasePreview [data-state="public"] b { color:#176142; }
+    #releasePreview [data-state="closed"] b { color:#9f2424; }
+    #releasePreview:not(:has(span)) { display:block; }
+    #releaseDialog [hidden],#releaseError:empty,#releaseList:empty { display:none; }
+    #releaseList { display:grid; gap:6px; }
+    #releaseList button { text-align:left; background:#f8fafc; color:#183449; padding:10px; border:1px solid #cbd5e1; border-radius:7px; cursor:pointer; line-height:1.5; }
+    #releaseStatus { font-size:13px; color:#17543d; }
+    #releaseDialog :focus-visible { outline:3px solid #155e83; outline-offset:2px; }
     .admin-dialog::backdrop { background: rgba(19, 35, 54, .48); }
     .admin-dialog h2 { font-size: 20px; margin-bottom: 7px; }
     .admin-dialog form { display: grid; gap: 13px; }
@@ -3534,6 +3598,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <option value="expired">Süresi doldu</option>
               <option value="none">Henüz verilmedi</option>
             </select>
+            <button class="btn btn-secondary btn-sm" onclick="openReleases()">Sürüme göre panel erişimi</button>
             <button class="btn btn-secondary btn-sm" onclick="openBulkPanels()">Toplu panel kısıtları</button>
             <button class="btn btn-sm" onclick="document.getElementById('newUsername').focus()">Yeni kullanıcı</button>
             <button class="btn btn-secondary btn-sm" onclick="exportUsers('csv')" title="Listelenen kullanıcıları CSV olarak indir">CSV</button>
@@ -3855,7 +3920,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
 
       <div style="background: var(--ochre-subtle); border: 1px solid var(--ochre-border); border-radius: 10px; padding: 12px 16px; margin: 14px 0; font-size: 13px; color: #92400E; line-height: 1.45;">
-        <strong>İşleyiş Kuralı:</strong> İşaretlediğiniz paneller kullanıcının masaüstü uygulamasında bir sonraki nabızda (yaklaşık 6 saat) veya uygulama yeniden açıldığında devre dışı bırakılır ve gizlenir.
+        Hesap kısıtları sonraki çevrimiçi doğrulamada uygulanır. Sürüm kuralı paneli herkese açıyorsa veya kapatıyorsa o kural önceliklidir.
       </div>
 
       <!-- Quick Preset Buttons -->
@@ -3880,9 +3945,45 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     </div>
   </div>
 
+  <dialog id="releaseDialog" class="admin-dialog" aria-labelledby="releaseTitle">
+    <form onsubmit="event.preventDefault(); saveRelease('save')">
+      <div>
+        <h2 id="releaseTitle">Sürüme göre panel erişimi</h2>
+        <p class="form-help">Bir panel seçin ve masaüstü sürümüne göre kimlerin erişebileceğini belirleyin. Kural tüm hesaplar için geçerlidir.</p>
+      </div>
+      <fieldset id="releaseFields" disabled>
+        <div class="release-grid">
+          <label class="form-label">Panel<select id="releasePanel" onchange="editRelease()"></select></label>
+          <label class="form-label">Başlangıç sürümü<input id="releaseThreshold" placeholder="Örn. v2.4.85.100" autocomplete="off" maxlength="42" required oninput="previewRelease()"></label>
+          <label class="form-label">Önceki sürümler<select id="releaseBefore" onchange="previewRelease()">
+            <option value="account">Hesap izinlerini uygula</option><option value="closed">Herkese kapat</option>
+          </select></label>
+          <label class="form-label">Başlangıç sürümü ve sonrası<select id="releaseAfter" onchange="previewRelease()">
+            <option value="public">Herkese aç</option><option value="closed">Herkese kapat</option><option value="account">Hesap izinlerini uygula</option>
+          </select></label>
+        </div>
+        <section class="release-preview" aria-label="Önizleme">
+          <strong id="releaseDraft"></strong>
+          <p id="releasePreview" aria-live="polite"></p>
+          <small id="releaseOverride">Herkese açıldığında bu paneldeki kişisel kısıtlar da kalkar. Kural kaldırılırsa kayıtlı hesap izinleri yeniden uygulanır.</small>
+        </section>
+        <div class="release-actions">
+          <button class="btn btn-danger btn-sm" type="button" id="releaseDelete" onclick="saveRelease('remove')">Kuralı kaldır</button>
+          <button class="btn btn-primary btn-sm" id="releaseSave" type="submit">Kuralı kaydet</button>
+        </div>
+        <strong id="releaseCount"></strong>
+        <div id="releaseList"></div>
+      </fieldset>
+      <details class="form-help"><summary>Kural ne zaman uygulanır?</summary>
+        <p>Yeni ayar ilk çevrimiçi girişte veya sonraki lisans doğrulamasında alınır. Güncel istemci son aldığı kuralı çevrimdışıyken de kurulu sürüme göre uygular. Sürüm okunamazsa kurallı panel kapalı kalır. Erişim, geçerli lisans ve panelin gerektirdiği diğer izinlere bağlıdır.</p>
+      </details>
+      <div id="releaseError" class="filter-error" role="alert"></div>
+      <div class="release-actions"><span id="releaseStatus" role="status"></span><button class="btn btn-secondary btn-sm" type="button" id="releaseClose" onclick="document.getElementById('releaseDialog').close()">Kapat</button></div>
+    </form>
+  </dialog>
   <dialog id="bulkPanelsDialog" class="admin-dialog" aria-labelledby="bulkPanelsTitle">
     <form onsubmit="saveBulkPanel(event)">
-      <div><h2 id="bulkPanelsTitle">Toplu panel kısıtları</h2><p class="form-help">Yalnız seçili panel için erişimi değiştirin. İstemciler yeni ayarı sonraki oturum doğrulamasında alır.</p></div>
+      <div><h2 id="bulkPanelsTitle">Toplu panel kısıtları</h2><p class="form-help">Seçili panelin hesap izinlerini değiştirin. Sürüm kuralı paneli herkese açıyorsa veya kapatıyorsa o kural önceliklidir.</p></div>
       <label class="form-label">Panel <select id="bulkPanelChoice" onchange="renderBulkUsers()"></select></label>
       <div class="toolbar-row">
         <input type="search" id="bulkUserSearch" aria-label="Kullanıcıları ara" placeholder="Kullanıcıları ara" oninput="renderBulkUsers()">
@@ -4008,7 +4109,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
   <script>
     let latestDesktopVersion = '';
     let desktopVersionLookup = null;
-    const desktopVersionPattern = /^v[0-9]+(?:\.[0-9]+){3}$/;
+    const desktopVersionPattern = /^v[0-9]+(?:\\.[0-9]+){3}$/;
 
     function loadLatestDesktopVersion() {
       if (desktopVersionLookup) return;
@@ -4059,13 +4160,14 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       { id: 'geometry', name: 'Kor (Core) Geometrisi', icon: '🌐', desc: 'Reaktör kor haritası, sınır yüzeyleri ve yerleşim' },
       { id: 'control_rods', name: 'Kontrol Çubukları', icon: '🕹️', desc: 'Kontrol çubuğu grupları, kademeleri ve malzemeleri' },
       { id: 'detectors', name: 'Detektör Ayarları', icon: '📡', desc: 'Hücre/örgü detektör kartları, enerji grupları ve tepkiler' },
-      { id: 'coefficients', name: 'Kinetik & Katsayılar', icon: '📊', desc: 'Sıcaklık ve reaktivite katsayıları hesaplama seçenekleri' },
+      { id: 'coefficients', name: 'Katsayılar (Coefficient)', icon: '📊', desc: 'Sıcaklık ve reaktivite katsayıları hesaplama seçenekleri' },
       { id: 'analysis_outputs', name: 'Analiz & Çıktılar', icon: '📈', desc: 'Etkileşimli sonuç grafikleri, PPF ve tükenme analizleri' },
       { id: 'simulation', name: 'Simülasyon Çalıştırıcı', icon: '🚀', desc: 'Serpent sss2 çalıştırıcı ve simülasyon başlatma butonu' },
       { id: 'settings', name: 'Genel Ayarlar', icon: '⚙️', desc: 'Kütüphane dizinleri, çekirdek/OMP sayıları ve dosya yolları' },
       { id: 'plot', name: 'Görselleştirme / Plot', icon: '🗺️', desc: 'Serpent geometri kesit plot alma paneli' },
       { id: 'console', name: 'Komut Konsolu', icon: '💻', desc: 'Alt komut satırı ve doğrudan terminal paneli' },
       { id: 'thermal_hydraulics', name: 'Termal Hidrolik', icon: '♨', desc: 'Termal hidrolik çalışma alanı' },
+      { id: 'surrogate_optimizer', name: 'Optimizasyon Asistanı (AI)', icon: '🧠', desc: 'Dahili surrogate model & pin optimizasyon asistanı' },
     ];
     const ALL_PANEL_IDS = AVAILABLE_PANELS.map(p => p.id);
 
@@ -4458,6 +4560,99 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     }
 
     const bulkSelectedUsers = new Set();
+    const releaseAPI = '/admin/api/panel-releases';
+    const rl = suffix => document.getElementById('release' + suffix);
+    const releaseLabels = {account:'Hesap izinleri', public:'Herkese açık', closed:'Herkese kapalı'};
+    const panelTitle = key => AVAILABLE_PANELS.find(x => x.id === key)?.name || key;
+    let panelRules = [], releaseRequest = 0, releaseSaving = false;
+    const currentRule = () => panelRules.find(r => r.panel === rl('Panel').value);
+    rl('Dialog').addEventListener('cancel', event => { if (releaseSaving) event.preventDefault(); });
+
+    function openReleases() {
+      const request = ++releaseRequest;
+      rl('Panel').replaceChildren(...AVAILABLE_PANELS.map(p => new Option(p.name, p.id)));
+      rl('Panel').value = 'coefficients';
+      fillRules([]);
+      rl('Fields').disabled = true;
+      rl('Status').textContent = 'Yükleniyor…';
+      rl('Dialog').showModal();
+      return apiCall(releaseAPI).then(result => {
+        if (request !== releaseRequest || !rl('Dialog').open) return;
+        if (result.status !== 'ok' || !Array.isArray(result.rules)) throw Error('Kurallar yüklenemedi.');
+        fillRules(result.rules);
+        rl('Fields').disabled = false;
+        rl('Panel').focus();
+      }).catch(err => {
+        if (request === releaseRequest) {
+          rl('Status').textContent = '';
+          rl('Error').textContent = 'Kurallar yüklenemedi. Pencereyi yeniden açın.';
+        }
+      });
+    }
+
+    function fillRules(rows) {
+      panelRules = rows;
+      rl('Count').textContent = rows.length ? 'Kayıtlı kurallar (' + rows.length + ')' : 'Henüz kayıtlı kural yok';
+      rl('List').replaceChildren(...rows.map(r => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = panelTitle(r.panel) + ' · ' + r.threshold + ' · ' + releaseLabels[r.before_mode] + ' → ' + releaseLabels[r.after_mode];
+        b.title = 'Düzenle · Son düzenleyen ' + r.updated_by;
+        b.onclick = () => { rl('Panel').value = r.panel; editRelease(); rl('Threshold').focus(); };
+        return b;
+      }));
+      editRelease();
+    }
+
+    function editRelease() {
+      const rule = currentRule();
+      rl('Threshold').value = rule?.threshold || '';
+      rl('Before').value = rule?.before_mode || 'account';
+      rl('After').value = rule?.after_mode || 'public';
+      rl('Delete').hidden = !rule;
+      previewRelease();
+    }
+
+    function previewRelease() {
+      const version = rl('Threshold').value.trim();
+      const valid = /^v?[0-9]{1,9}(?:[.][0-9]{1,9}){3}$/.test(version);
+      const before = rl('Before').value, after = rl('After').value;
+      rl('Draft').textContent = panelTitle(rl('Panel').value) + ' · Önizleme';
+      if (!valid || before === after) {
+        rl('Preview').textContent = !valid ? 'Başlangıç sürümünü dört sayı ile girin.' :
+          'İki dönem için farklı erişim seçenekleri seçin.';
+      } else {
+        const cell = (period, mode) => {
+          const box = document.createElement('span');
+          const label = document.createElement('b');
+          label.textContent = releaseLabels[mode];
+          box.dataset.state = mode;
+          box.append(version + period, label);
+          return box;
+        };
+        rl('Preview').replaceChildren(cell(' öncesi', before), cell(' ve sonrası', after));
+      }
+      rl('Override').hidden = after !== 'public';
+      rl('Save').disabled = !valid || before === after;
+      rl('Error').textContent = rl('Status').textContent = '';
+    }
+
+    function saveRelease(action) {
+      if (rl('Fields').disabled || (action === 'save' && rl('Save').disabled)) return;
+      const rule = currentRule();
+      if (action === 'remove' && (!rule || !confirm(panelTitle(rule.panel) + ' sürüm kuralı kaldırılsın mı? Tüm sürümlerde kayıtlı hesap izinleri uygulanacak.'))) return;
+      const body = {action, panel:rl('Panel').value, threshold:rl('Threshold').value.trim(),
+        before_mode:rl('Before').value, after_mode:rl('After').value, revision:rule?.revision || ''};
+      rl('Error').textContent = rl('Status').textContent = '';
+      rl('Fields').disabled = rl('Close').disabled = releaseSaving = true;
+      return apiCall(releaseAPI, 'POST', body).then(result => {
+        if (result.status !== 'ok' || !Array.isArray(result.rules)) throw Error(result.message || 'İşlem doğrulanamadı.');
+        fillRules(result.rules);
+        rl('Status').textContent = action === 'remove' ? 'Kural kaldırıldı.' : 'Kural kaydedildi.';
+      }).catch(err => { rl('Error').textContent = err.message; })
+      .finally(() => { rl('Fields').disabled = rl('Close').disabled = releaseSaving = false; rl('Threshold').focus(); });
+    }
+
     function openBulkPanels() {
       const selector = document.getElementById('bulkPanelChoice');
       selector.replaceChildren(...AVAILABLE_PANELS.map(panel => new Option(panel.name, panel.id)));
@@ -4492,7 +4687,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         };
         label.append(check, user.display_name && user.display_name !== user.username ? user.display_name + ' · ' + user.username : user.username);
         const status = document.createElement('small');
-        status.textContent = (user.restricted_panels || []).includes(panel) ? 'Kısıtlı' : 'Erişebilir';
+        status.textContent = (user.restricted_panels || []).includes(panel) ? 'Hesapta kısıtlı' : 'Hesapta izinli';
         row.append(label, status);
         list.append(row);
       }
@@ -4950,15 +5145,18 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
                      `Aktif Sekme    : ${e.active_tab || '-'}\n\n`;
 
       if (ctx && Object.keys(ctx).length > 0) {
+        const runtime = ctx.runtime_diagnostics || {};
+        const memory = runtime.memory_rss_mb ?? ctx.rss_memory_mb;
+        const python = e.platform && e.platform.match(/Python ([0-9.]+)/);
         overview +=  `=======================================================\n` +
                      `[SİSTEM VE ÇALIŞMA ZAMANI TANILARI]:\n` +
                      `=======================================================\n` +
-                     `RAM (RSS)      : ${ctx.rss_memory_mb ? ctx.rss_memory_mb + ' MB' : '-'}\n` +
-                     `Pencere Ortamı : ${ctx.window_system || '-'}\n` +
-                     `Masaüstü (DE)  : ${ctx.desktop_env || '-'}\n` +
-                     `Ekran DPI      : ${ctx.screen_dpi || '-'}\n` +
-                     `Thread Sayısı  : ${ctx.thread_count || '-'}\n` +
-                     `Python Sürümü  : ${ctx.python_version || '-'}\n\n`;
+                     `RAM (RSS)      : ${memory != null ? memory + ' MB' : '-'}\n` +
+                     `Pencere Ortamı : ${runtime.session_type || ctx.window_system || '-'}\n` +
+                     `Masaüstü (DE)  : ${runtime.desktop_env || ctx.desktop_env || '-'}\n` +
+                     `Ekran          : ${runtime.screen || (ctx.screen_dpi ? ctx.screen_dpi + ' DPI' : '-')}\n` +
+                     `Thread Sayısı  : ${runtime.threads_count ?? ctx.thread_count ?? '-'}\n` +
+                     `Python Sürümü  : ${ctx.python_version || (python && python[1]) || '-'}\n\n`;
 
         if (Array.isArray(ctx.breadcrumbs) && ctx.breadcrumbs.length > 0) {
           overview += `=======================================================\n` +
@@ -5341,7 +5539,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
 
     const usagePanels = [
       ['model', 'Model'], ['analysis', 'Analiz'], ['design_history', 'Tasarım Geçmişi'],
-      ['thermal_hydraulics', 'Termal Hidrolik']
+      ['thermal_hydraulics', 'Termal Hidrolik'], ['surrogate_optimizer', 'Optimizasyon Asistanı']
     ];
     let activityRequest = 0;
 
