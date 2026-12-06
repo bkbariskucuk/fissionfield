@@ -79,6 +79,18 @@ def list_rules(conn):
     return [dict(r) for r in conn.execute("SELECT * FROM panel_releases ORDER BY panel").fetchall()]
 
 
+def preview_policy(base, rows, version):
+    """Read-only projection of today's policy for a previously reported version."""
+    if parse_version(version) is None:
+        return None
+    effective, _ = compile_policy(base, rows, version)
+    opened = []
+    if rows:
+        account = {ALIASES.get(key, key) for key in (item.strip().lower() for item in base)}
+        opened = sorted(account.difference(effective))
+    return {"version": version, "restricted": list(effective), "opened": opened}
+
+
 def change_rule(conn, body, author):
     panel, revision = body.get("panel"), body.get("revision")
     if not isinstance(panel, str) or panel not in MANAGED_PANELS:

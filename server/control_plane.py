@@ -839,15 +839,19 @@ class Database:
             rows = cur.fetchall()
             now = time.time()
             records = self._admin_license_records(cur, now)
+            rules = panel_releases.list_rules(conn)
             users = []
             for r in rows:
                 d = dict(r)
+                reported = d.get("client_version")
                 if not d.get("client_version"):
                     d["client_version"] = d.get("error_version") or ""
                 try:
-                    d["restricted_panels"] = json.loads(d.get("restricted_panels") or "[]")
-                except Exception:
+                    d["restricted_panels"] = validate_restricted_panels(json.loads(d.get("restricted_panels") or "[]"))
+                except (TypeError, ValueError):
                     d["restricted_panels"] = []
+                    reported = None
+                d["panel_policy_preview"] = panel_releases.preview_policy(d["restricted_panels"], rules, reported)
                 d["device_count"] = int(d.get("device_count") or 0)
                 d["device_limit"] = int(d["device_limit"])
                 d.update(self._admin_account_license(d, records.get(d["id"], {}), now))
@@ -1550,10 +1554,15 @@ class Database:
             if not row:
                 return None
             detail: Dict[str, Any] = dict(row)
+            rules = panel_releases.list_rules(conn)
             try:
-                detail["restricted_panels"] = json.loads(detail.get("restricted_panels") or "[]")
-            except Exception:
-                detail["restricted_panels"] = []
+                base = validate_restricted_panels(json.loads(detail.get("restricted_panels") or "[]"))
+            except (TypeError, ValueError):
+                base = None
+            detail["restricted_panels"] = base or []
+            detail["panel_policy_preview"] = (
+                panel_releases.preview_policy(base, rules, detail["client_version"]) if base is not None else None
+            )
             detail["device_count"] = int(detail.get("device_count") or 0)
             detail["device_limit"] = int(detail["device_limit"])
             now = time.time()
@@ -1578,6 +1587,9 @@ class Database:
             """, (detail["id"],))
             detail["sessions"] = [dict(r) for r in cur.fetchall()]
             for session in detail["sessions"]:
+                session["panel_policy_preview"] = (
+                    panel_releases.preview_policy(base, rules, session["client_version"]) if base is not None else None
+                )
                 session["session_expires_at"] = session["created_at"] + SESSION_MAX_AGE
                 if detail["expires_at"] is not None:
                     session["session_expires_at"] = min(session["session_expires_at"], detail["expires_at"])
@@ -3515,9 +3527,9 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
       <div class="stat-card card-ochre">
         <div class="stat-info">
-          <h4>Kısıtlamalı Hesaplar</h4>
+          <h4>Hesapta kayıtlı kısıtlar</h4>
           <div class="stat-number" id="statRestrictedCount" style="color: var(--ochre-light);">0</div>
-          <div class="stat-sub">Panel sınırlandırması olanlar</div>
+          <div class="stat-sub">Sürüm kuralları öncesindeki hesap sayısı</div>
         </div>
         <div class="stat-icon stat-icon-ochre" title="Kısıtlı Hesaplar">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
@@ -3615,7 +3627,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
                 <th>Durum</th>
                 <th>Son Sürüm</th>
                 <th>Cihaz / Lisans</th>
-                <th>Panel Kısıtları</th>
+                <th title="Güncel kuralların son bildirilen oturum sürümünde öngördüğü panel kısıtları. İstemci çevrimiçi doğrulamada yeniler.">Sürüme göre panel kısıtı</th>
                 <th>Son Görülme</th>
                 <th>İşlemler</th>
               </tr>
@@ -4078,7 +4090,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="table-container" style="margin: 0 0 16px;">
         <table>
           <thead>
-            <tr><th>Oluşturulma</th><th>Son Nabız</th><th>Sürüm</th><th>Platform</th><th>Oturum Bitişi</th><th>Lisans Bitişi</th><th>Durum</th></tr>
+            <tr><th>Oluşturulma</th><th>Son Nabız</th><th>Sürüm</th><th>Güncel kurala göre kısıt</th><th>Platform</th><th>Oturum Bitişi</th><th>Lisans Bitişi</th><th>Durum</th></tr>
           </thead>
           <tbody id="userDetailSessions"></tbody>
         </table>
@@ -4447,7 +4459,6 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         const isActive = !!u.is_active;
         const tr = document.createElement('tr');
         const lastSeenStr = u.last_seen ? new Date(u.last_seen * 1000).toLocaleString('tr-TR') : 'Hiç giriş yapmadı';
-        const rPanels = Array.isArray(u.restricted_panels) ? u.restricted_panels : [];
         
         textCell(tr, u.username);
         textCell(tr, u.display_name || '-');
@@ -4506,9 +4517,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         deviceCell.appendChild(document.createElement('br'));
         actionButton(deviceCell, 'Cihaz ve Lisans', () => openDevicesModal(u.username), 'btn-secondary');
 
-        const permissions = textCell(tr, rPanels.length ? rPanels.length + ' Panel Kısıtlı' : 'Tüm Paneller Açık');
-        permissions.title = rPanels.join(', ');
-        permissions.style.color = rPanels.length ? 'var(--ochre-light)' : 'var(--text-muted)';
+        policyCell(tr, u.panel_policy_preview, u.restricted_panels);
         textCell(tr, lastSeenStr);
         const actions = textCell(tr, ''); actions.style.whiteSpace = 'nowrap';
         actionButton(actions, 'Detay', () => openUserDetail(u.username), 'btn-secondary');
@@ -4564,6 +4573,23 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     const rl = suffix => document.getElementById('release' + suffix);
     const releaseLabels = {account:'Hesap izinleri', public:'Herkese açık', closed:'Herkese kapalı'};
     const panelTitle = key => AVAILABLE_PANELS.find(x => x.id === key)?.name || key;
+    const panelNames = panels => panels.map(panelTitle).join(', ') || 'Yok';
+    function policyCell(tr, preview, account) {
+      const count = preview?.restricted.length;
+      const cell = textCell(tr, !preview ? 'Belirlenemedi' : count ? count + ' panel kısıtlı' : 'Kısıt yok');
+      cell.style.color = !preview ? 'var(--text-muted)' : count ? 'var(--ochre-light)' : 'var(--pine-light)';
+      const hint = preview
+        ? preview.version + ' için beklenen kısıtlar · ' + panelNames(preview.restricted)
+        : 'Bu oturum için geçerli sürüm veya izin bilgisi yok.';
+      cell.title = hint + ' · Hesapta kayıtlı kısıtlar · ' + panelNames(account);
+      if (preview?.opened.length || (!preview && account.length)) {
+        const sub = document.createElement('small');
+        sub.style.display = 'block';
+        sub.textContent = preview ? 'Sürümle açık · ' + panelNames(preview.opened)
+                                  : 'Hesapta ' + account.length + ' kısıt';
+        cell.appendChild(sub);
+      }
+    }
     let panelRules = [], releaseRequest = 0, releaseSaving = false;
     const currentRule = () => panelRules.find(r => r.panel === rl('Panel').value);
     rl('Dialog').addEventListener('cancel', event => { if (releaseSaving) event.preventDefault(); });
@@ -4649,6 +4675,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         if (result.status !== 'ok' || !Array.isArray(result.rules)) throw Error(result.message || 'İşlem doğrulanamadı.');
         fillRules(result.rules);
         rl('Status').textContent = action === 'remove' ? 'Kural kaldırıldı.' : 'Kural kaydedildi.';
+        loadUsers();
       }).catch(err => { rl('Error').textContent = err.message; })
       .finally(() => { rl('Fields').disabled = rl('Close').disabled = releaseSaving = false; rl('Threshold').focus(); });
     }
@@ -5358,9 +5385,12 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           u.license_expires_at ? new Date(u.license_expires_at * 1000).toISOString() : '',
           u.license_status || '',
           Array.isArray(u.restricted_panels) ? u.restricted_panels.join('|') : '',
-          u.last_seen ? new Date(u.last_seen * 1000).toISOString() : ''
+          u.last_seen ? new Date(u.last_seen * 1000).toISOString() : '',
+          u.panel_policy_preview?.version || '',
+          u.panel_policy_preview?.restricted.join('|') || '',
+          u.panel_policy_preview?.opened.join('|') || ''
         ]);
-        downloadFile('serpent-kullanicilar.csv', csvRows(['username','display_name','role','durum','son_surum','cihazlar','lisans_bitis','lisans_durumu','panel_kisitlari','son_gorulme'], rows), 'text/csv;charset=utf-8');
+        downloadFile('serpent-kullanicilar.csv', csvRows(['username','display_name','role','durum','son_surum','cihazlar','lisans_bitis','lisans_durumu','panel_kisitlari','son_gorulme','kural_senaryo_surumu','surume_gore_kisitlar','surumle_acilanlar'], rows), 'text/csv;charset=utf-8');
       }
       showToast('Kullanıcı listesi indirildi (' + (format === 'json' ? 'JSON' : 'CSV') + ').', 'success');
     }
@@ -5913,7 +5943,10 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       licenseHelp.hidden = !messages.length;
       document.getElementById('resetAllDetailDevices').disabled = !(detail.device_count > 0);
       const rp = Array.isArray(detail.restricted_panels) ? detail.restricted_panels : [];
-      summary.appendChild(detailChip('Kısıtlar', rp.length ? rp.join(', ') : 'Yok', rp.length ? 'var(--ochre-light)' : 'var(--pine-light)'));
+      summary.appendChild(detailChip('Hesapta kayıtlı kısıtlar', panelNames(rp)));
+      const policy = detail.panel_policy_preview;
+      summary.appendChild(detailChip('Sürüme göre beklenen kısıtlar', policy ? panelNames(policy.restricted) : 'Belirlenemedi'));
+      if (policy?.opened.length) summary.appendChild(detailChip('Sürümle açık', panelNames(policy.opened), 'var(--pine-light)'));
       renderUserDetailDevices(detail);
       const usage = document.getElementById('userDetailUsage');
       usage.replaceChildren();
@@ -5927,13 +5960,14 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const sessBody = document.getElementById('userDetailSessions');
       while (sessBody.firstChild) sessBody.removeChild(sessBody.firstChild);
       if (!sessions.length) {
-        fillDetailEmptyRow(sessBody, 7, 'Kayıtlı oturum yok.');
+        fillDetailEmptyRow(sessBody, 8, 'Kayıtlı oturum yok.');
       } else {
         sessions.forEach(s => {
           const tr = document.createElement('tr');
           textCell(tr, s.created_at ? new Date(s.created_at * 1000).toLocaleString('tr-TR') : '-');
           textCell(tr, s.last_heartbeat ? new Date(s.last_heartbeat * 1000).toLocaleString('tr-TR') : '-');
           textCell(tr, s.client_version || '-');
+          policyCell(tr, s.panel_policy_preview, rp);
           textCell(tr, s.platform || '-');
           textCell(tr, formatDeviceTime(s.session_expires_at));
           textCell(tr, formatDeviceTime(s.license_expires_at));
