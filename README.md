@@ -1,13 +1,13 @@
 <picture>
-  <source media="(max-width: 600px)" srcset="docs/assets/fissionfield-compact.svg">
+  <source media="(max-width: 900px)" srcset="docs/assets/fissionfield-compact.svg">
   <img src="docs/assets/fissionfield.svg" width="960" alt="Fissionfield · Serpent 2 için kor modelleme ve simülasyon analizi">
 </picture>
 
-**[İlk kurulum](#kubuntu--linux-kurulumu)** &nbsp;·&nbsp; **[Güncelleme](#giriş-yapmadan-güncelleme)** &nbsp;·&nbsp; [AppImage indir](https://github.com/bkbariskucuk/fissionfield/releases/latest/download/Fissionfield.AppImage) &nbsp;·&nbsp; [Sürüm notları](https://github.com/bkbariskucuk/fissionfield/releases/latest)
+**[Kurulum](#kubuntu--linux-kurulumu)** · **[Güncelleme](#giriş-yapmadan-güncelleme)** · [Sürüm notları](https://github.com/bkbariskucuk/fissionfield/releases/latest)
 
 ## Kubuntu / Linux kurulumu
 
-**İlk kez kullanıyorsanız** bu bloğu terminale yapıştırın. Kurucu en son kararlı AppImage’ı doğrular ve Fissionfield’ı uygulama menüsüne ekler. WSL kullanıyorsanız komutu Linux terminalinde çalıştırın.
+**İlk kez kuruyorsanız** bu komutu Linux veya WSL terminaline yapıştırın. Kurucu [AppImage paketini](https://github.com/bkbariskucuk/fissionfield/releases/latest/download/Fissionfield.AppImage) indirip doğrular ve uygulama menüsüne Fissionfield’ı ekler.
 
 ```bash
 (
@@ -23,7 +23,7 @@
 
 ## Giriş yapmadan güncelleme
 
-**Fissionfield veya Serpent Studio zaten kuruluysa** çalışmanızı kaydedip uygulamayı kapatın. Bu komut eski uygulamayı yedekler ve son kararlı sürümü aynı yere kurar. Projeleriniz ve ayarlarınız korunur. AppImage’ı elle indirdiyseniz terminali dosyanın bulunduğu klasörde açın.
+**Fissionfield veya Serpent Studio kullanıyorsanız** çalışmanızı kaydedip uygulamayı kapatın. AppImage’ı elle indirdiyseniz terminali o klasörde açın. Komut eski uygulamayı yedekler ve aynı yerde günceller. Projeleriniz ve ayarlarınız korunur.
 
 ```bash
 (
