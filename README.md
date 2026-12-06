@@ -1,6 +1,6 @@
 <picture>
-  <source media="(max-width: 900px)" srcset="docs/assets/fissionfield-compact.svg">
-  <img src="docs/assets/fissionfield.svg" width="960" alt="Fissionfield · Kare ve altıgen demetlerin üstten görünümü">
+  <source media="(max-width: 900px)" srcset="docs/assets/fissionfield-navy-compact.svg">
+  <img src="docs/assets/fissionfield-navy.svg" width="960" alt="Fissionfield · Kare ve altıgen demetlerin üstten görünümü">
 </picture>
 
 [AppImage indir](https://github.com/bkbariskucuk/fissionfield/releases/latest/download/Fissionfield.AppImage) · [Sürüm notları](https://github.com/bkbariskucuk/fissionfield/releases/latest)
