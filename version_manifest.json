@@ -1,12 +1,12 @@
 {
-  "latest_version": "v2.4.85.100",
+  "latest_version": "v2.4.86.101",
   "min_supported_version": "v0.2.50.00",
   "mandatory": false,
-  "release_date": "2026-12-05",
-  "release_title": "Fissionfield v2.4.85.100",
-  "release_notes": "- Telemetry yönetiminden panellerin erişimi istemci sürümüne göre ayarlanabilir.\n- WSL cihaz tanıma ve Linux ile WSL arasında Breeze ikon tutarlılığı iyileştirildi.\n- Katsayı sekmesine MTC ve FTC önayarları, yönlendirmeler ve geri alma desteği eklendi. Grup sabitleri için fiziksel pin konumları seçilebilir.\n- Demetler arası su boşluğu ve girdi önizlemesi iyileştirildi. Şerit ve konsol tercihleri hatırlanır.",
-  "sha256": "baa0c578fc7cb7fe99a5c2cc1f5b055318394767f6d8400e7b7ccadfa1f8a26b",
-  "file_size_bytes": 158915064,
-  "download_url": "https://github.com/bkbariskucuk/serpent-studio/releases/download/v2.4.85.100/Fissionfield.AppImage",
-  "zsync_url": "https://github.com/bkbariskucuk/serpent-studio/releases/download/v2.4.85.100/Fissionfield.AppImage.zsync"
+  "release_date": "2026-12-06",
+  "release_title": "Fissionfield v2.4.86.101",
+  "release_notes": "- WSL'de cihaz doğrulaması Windows kimlik API'sini doğrudan kullanır. PowerShell yedek yöntemdir. Tanı komutu cihaz kimliğini göstermeden durum kodu verir.\n- Giriş ekranından güncelleme denetlenebilir. Önceki AppImage kurulumları için oturum gerektirmeyen terminal güncelleyicisi, doğrulanmış paketi aynı konuma kurar.\n- Coefficient sekmesinde dal ve matris araçları, serbest kart metni, seçimlerden durum önizlemesi, işlem geçmişi ve bağlama uygun bilgi kartları bulunur.\n- Yeni sürüm bildirimi pencerenin ortasında yenilikleri gösterir. Küçük korlarda eksenel PPF şeridi orantılı çizilir.\n- Büyük girdilerde ayar değişiklikleri, önizleme, veri kütüphanesi keşfi ve ayrıştırma hızlandırıldı. Derlenmiş sürümün kapanışı ve güncelleme arayüzü iyileştirildi.\n- Kaydet işleminin ardından bekleyen dosya açma veya oluşturma işlemi sürdürülür. Kayda engel olan panel hatası açıklanır. Dal bilgi kartı, alan varsa düzenleyicinin yanında açılır.",
+  "sha256": "5758dd6a061b57c1000ad4ed5c30a8a92d1fe05b231319ae323ed781d86386a4",
+  "file_size_bytes": 159681016,
+  "download_url": "https://github.com/bkbariskucuk/serpent-studio/releases/download/v2.4.86.101/Fissionfield.AppImage",
+  "zsync_url": "https://github.com/bkbariskucuk/serpent-studio/releases/download/v2.4.86.101/Fissionfield.AppImage.zsync"
 }
