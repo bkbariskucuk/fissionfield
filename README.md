@@ -1,65 +1,100 @@
-# Fissionfield
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/assets/fissionfield-compact.svg">
+  <img src="docs/assets/fissionfield.svg" width="960" alt="Fissionfield · Serpent 2 için kor modelleme ve simülasyon analizi">
+</picture>
 
-Serpent 2 için kor modelleme, etkileşimli geometri görselleştirme ve simülasyon analizi.
-
-[Son sürümü indir](https://github.com/bkbariskucuk/fissionfield/releases/latest) · Linux x86_64 · AppImage
-
-## Giriş yapmadan güncelleme
-
-WSL veya Linux terminalinde, açık çalışmalarınızı kaydedip Fissionfield'ı kapatın. Uygulamayı silmeniz gerekmez. Resmî kurucu kullanıldıysa aşağıdaki komut kurulum dizinini bulur. Elle indirdiyseniz komutu AppImage'ın bulunduğu klasörde çalıştırın.
-
-```bash
-(
-  u=$(mktemp) || exit 1
-  trap 'rm -f "$u"' EXIT
-  curl -fsSL https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.86.101/tools/fissionfield-update.py -o "$u" &&
-  echo "00da0bdb1798ac8574ae9788176371102640edce9471d5b256e9103cfbb167dd  $u" | sha256sum -c - &&
-  python3 -I "$u"
-)
-```
-
-Birden çok kurulum varsa veya dosyanın adı değişmişse son Python komutuna `"/tam/yol/Fissionfield.AppImage"` ekleyin. `--check` seçeneği yalnızca sürümü denetler. Komutun adresi, güncelleyici betiğinin sabit sürümünü gösterir. Betik her çalıştırmada GitHub'daki en son kararlı paketi seçer. Python 3.8 veya üstü ve internet bağlantısı gerekir. `sudo` kullanmayın.
-
-Güncelleyici, tanınan Fissionfield ve Serpent Studio x86-64 AppImage kurulumlarını destekler. `zsync` varsa değişen blokları almayı dener. Gerekirse tam paketi indirir. `--delta-only` tam indirmeyi engeller. Dosyanın boyutu ve SHA-256 özeti GitHub kaydıyla karşılaştırılır. Önceki uygulama aynı klasörde `.previous-…` uzantısıyla yedeklenir. Yeni paket aynı yola kurulur. Çalışma klasörleri ve ayarlar korunur. Yedek ve yeni paket için yeterli boş alan gerekir. Geri dönmek için uygulamayı kapatıp yedek dosyayı önceki uygulama adıyla geri kopyalayın.
-
-WSL'de sorun sürerse uygulama klasöründe `./Fissionfield.AppImage --check-wsl-identity` çalıştırın. Dosya adı farklıysa kendi dosyanızı kullanın. `WSL-OK-NATIVE` doğrudan Windows sorgusunun, `WSL-OK-PS` PowerShell yedeğinin başarılı olduğunu gösterir. Bu komut hesabı veya kotayı denetlemez. Destek ekibine yalnızca durum kodunu iletin. Windows programlarının WSL'den çalıştırılabilmesi gerekir. Kota doluysa yöneticiniz eski cihaz kaydını sizinle doğrulayıp kaldırabilir.
-
+**[İlk kurulum](#kubuntu--linux-kurulumu)** &nbsp;·&nbsp; **[Güncelleme](#giriş-yapmadan-güncelleme)** &nbsp;·&nbsp; [AppImage indir](https://github.com/bkbariskucuk/fissionfield/releases/latest/download/Fissionfield.AppImage) &nbsp;·&nbsp; [Sürüm notları](https://github.com/bkbariskucuk/fissionfield/releases/latest)
 
 ## Kubuntu / Linux kurulumu
 
-Kurucu, yayımlanmış AppImage dosyasını indirir, SHA-256 özetini doğrular ve Fissionfield’ı uygulama menüsüne ekler. Proje dosyaları ve ayarlar korunur. Kurucuyu çalıştırmak için Python 3 yeterlidir. Yönetici yetkisi gerekmez.
+**İlk kez kullanıyorsanız** bu bloğu terminale yapıştırın. Kurucu en son kararlı AppImage’ı doğrular ve Fissionfield’ı uygulama menüsüne ekler. WSL kullanıyorsanız komutu Linux terminalinde çalıştırın.
 
 ```bash
-curl -fL -o /tmp/fissionfield-install.py \
-  https://raw.githubusercontent.com/bkbariskucuk/fissionfield/main/install.py
-python3 /tmp/fissionfield-install.py
+(
+  src=https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.86.101
+  sha=4ed0e82b79ef85cdb4a25b186d13d46f721d069b4e4e862d31791330886c5aea
+  tmp=$(mktemp) || exit 1
+  trap 'rm -f "$tmp"' EXIT
+  curl -fsSL "$src/install.py" -o "$tmp" &&
+  printf '%s  %s\n' "$sha" "$tmp" | sha256sum -c - &&
+  python3 -I "$tmp"
+)
 ```
 
-Kurulan paket `~/.local/share/fissionfield/application/` altında yer alır. Önceden indirdiğiniz resmî AppImage dosyasını kullanmak için ikinci komuta `--appimage /dosyanın/yolu/Fissionfield.AppImage` ekleyebilirsiniz. AppImage dosyasını doğrudan çalıştırmak için dosyaya çalıştırma izni verin.
+## Giriş yapmadan güncelleme
+
+**Fissionfield veya Serpent Studio zaten kuruluysa** çalışmanızı kaydedip uygulamayı kapatın. Bu komut eski uygulamayı yedekler ve son kararlı sürümü aynı yere kurar. Projeleriniz ve ayarlarınız korunur. AppImage’ı elle indirdiyseniz terminali dosyanın bulunduğu klasörde açın.
+
+```bash
+(
+  src=https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.86.101
+  sha=00da0bdb1798ac8574ae9788176371102640edce9471d5b256e9103cfbb167dd
+  tmp=$(mktemp) || exit 1
+  trap 'rm -f "$tmp"' EXIT
+  curl -fsSL "$src/tools/fissionfield-update.py" -o "$tmp" &&
+  printf '%s  %s\n' "$sha" "$tmp" | sha256sum -c - &&
+  python3 -I "$tmp"
+)
+```
+
+Her iki komut için internet bağlantısı, Python 3.8 veya üstü, `curl` ve `sha256sum` gerekir. `sudo` gerekmez. Komutlardaki sürüm numarası doğrulanan betiğe aittir. Kurulacak uygulama [en son kararlı sürümdür](https://github.com/bkbariskucuk/fissionfield/releases/latest).
+
+<details>
+<summary><strong>AppImage dosyam başka bir klasörde veya farklı bir adla kayıtlı</strong></summary>
+
+Kurucunun varsayılan dizini `~/.local/share/fissionfield/application/` olur. Güncelleyici bu dizini ve eski Serpent Studio kurulum dizinini tanır. Dosyanın adı değiştiyse veya birden fazla kopya varsa güncelleme bloğundaki Python satırını `python3 -I "$tmp" "/tam/yol/uygulamam.AppImage"` olarak değiştirin.
+
+İlk kurulumda daha önce indirdiğiniz güncel resmî paketi kullanmak için kurulum bloğundaki Python satırına `--appimage "/tam/yol/Fissionfield.AppImage"` ekleyin. Kurmadan çalıştırmak isterseniz dosyanın bulunduğu klasörde `chmod +x Fissionfield.AppImage && ./Fissionfield.AppImage` çalıştırın.
+
+</details>
+
+<details>
+<summary><strong>Güncellemeyi denetleme, indirme ve yedekten dönme</strong></summary>
+
+- **Yalnızca denetlemek için** güncelleme bloğundaki Python satırının sonuna `--check` ekleyin. Dosyalar değişmez.
+- **İndirme sırasında** `zsync` kuruluysa önce değişen bloklar alınmaya çalışılır. Gerekirse tam paket indirilir. `--delta-only` tam indirmeyi engeller, `--full` doğrudan tam paketi indirir.
+- **Kurulum öncesinde** paketin boyutu ve SHA-256 özeti doğrulanır. Hem yeni paket hem de eski uygulamanın yedeği için boş alan gerekir.
+- **Geri dönmek için** uygulamayı kapatın. Aynı klasördeki `.previous-…` ile biten yedeği eski uygulama adıyla geri kopyalayın. Bu yedek yalnızca AppImage’ı içerir.
+
+</details>
+
+<details>
+<summary><strong>WSL’de güncellediğim halde giriş yapamıyorum</strong></summary>
+
+Uygulamanın bulunduğu klasörde WSL terminalini açın. Dosyanın adı farklıysa komutta kendi dosya adınızı kullanın.
+
+```bash
+./Fissionfield.AppImage --check-wsl-identity
+```
+
+`WSL-OK-NATIVE` Windows kimliğinin doğrudan, `WSL-OK-PS` PowerShell üzerinden okunduğunu gösterir. Sorgu, WSL üzerinden Windows programlarının çalıştırılmasını gerektirir. Destek ekibine yalnızca durum kodunu iletin. Bu komut hesap kotasını denetlemez. Cihaz sınırına ulaştıysanız yöneticinizle eski cihaz kaydını kontrol edin.
+
+</details>
 
 ## Özellikler
 
-| Çalışma alanı | İşlevler |
+| Araç | Neler yapabilirsiniz? |
 | --- | --- |
-| Model | Serpent girdilerini düzenleme ve doğrulama. Kare ve altıgen kafeslerde kor, yakıt demeti ve yakıt çubuğu görünümleri. |
-| Analiz | Güç pik faktörü (PPF) haritaları, akı ve yanma çıktıları, kayıtlı koşumların karşılaştırılması. |
-| Otomasyon | Moderasyon taraması, ölçüm belirsizliği, eğri uydurma ve moderatör sıcaklık katsayısı (MTC) sonuçları. |
-| Tasarım Geçmişi ve Termal Hidrolik | Tasarım sürümlerini karşılaştırma, konum ve kanal eşleme, malzeme durumu yönetimi. |
+| **Model** | Serpent girdisini düzenleyin. Kor, demet ve yakıt çubuğu geometrisini kare veya altıgen kafeste inceleyin. |
+| **Analiz** | Güç pik faktörü (PPF) haritalarını, akı ve yanma sonuçlarını inceleyin. Kayıtlı koşuları karşılaştırın. |
+| **Katsayılar** | Hazır katsayıları seçin veya kendi `branch` ve `coef` kartlarınızı düzenleyin. |
+| **Otomasyon** | Moderasyon taraması yapın, ölçüm belirsizliğini ve eğri uydurma sonuçlarını değerlendirin. |
+| **Tasarım geçmişi ve termal hidrolik** | Tasarım sürümlerini karşılaştırın, kanal konumlarını eşleyin ve koşu geçmişini inceleyin. |
 
 ## Gereksinimler ve hesap erişimi
 
-- **Platform** Linux x86_64, GLIBC 2.31 veya üstü. AppImage, ayrı bir Python veya Conda kurulumu olmadan çalışır.
-- **Hesaplama** Simülasyon çalıştırmak için Serpent 2 ve modelin gerektirdiği nükleer veri kütüphanelerini ayrıca kurun.
-- **Giriş** İlk girişte yöneticinizin verdiği hesap bilgilerini kullanın. Cihaz değişikliği ve erişim için yöneticinizle iletişime geçin.
+- **Uygulama** Linux x86-64 ve glibc 2.31 veya üstünde çalışır. AppImage kendi Python ortamını içerir. WSL’de arayüzü açmak için grafik desteği gerekir.
+- **Simülasyon** için Serpent 2 ve modelinizin kullandığı nükleer veri kütüphaneleri gerekir. Bunlar ayrı kurulur.
+- **İlk girişte** yöneticinizin verdiği hesap bilgilerini kullanın. Cihaz değişikliği ve hesap erişimi için yöneticinize başvurun.
 
 ## İndirme doğrulaması
 
-Sürümle birlikte sunulan `SHA256SUMS.txt` dosyasını indirip paketle aynı dizinde doğrulayabilirsiniz.
+Kurucu ve güncelleyici paketi otomatik doğrular. Elle indirdiyseniz aynı sürümün `SHA256SUMS.txt` ve `Fissionfield.AppImage` dosyalarını aynı klasöre koyun. Bu klasörde aşağıdaki komutu çalıştırın.
 
 ```bash
-sha256sum -c SHA256SUMS.txt
+grep -E ' [* ]Fissionfield[.]AppImage$' SHA256SUMS.txt | sha256sum -c -
 ```
 
 ## Lisans
 
-Fissionfield’ın tüm hakları saklıdır. Serpent, VTT Technical Research Centre of Finland tarafından geliştirilir ve kendi lisans koşullarına tabidir. Fissionfield bağımsız olarak geliştirilir.
+Fissionfield bağımsız olarak geliştirilir. Tüm hakları saklıdır. Serpent, VTT Technical Research Centre of Finland tarafından geliştirilir ve kendi lisans koşullarına tabidir.
