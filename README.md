@@ -1,60 +1,52 @@
 <picture>
   <source media="(max-width: 900px)" srcset="docs/assets/fissionfield-compact.svg">
-  <img src="docs/assets/fissionfield.svg" width="960" alt="Fissionfield · Serpent 2 için kor modelleme ve simülasyon analizi">
+  <img src="docs/assets/fissionfield.svg" width="960" alt="Fissionfield · Kare ve altıgen demetlerin üstten görünümü">
 </picture>
 
-**[Kurulum](#kubuntu--linux-kurulumu)** · **[Güncelleme](#giriş-yapmadan-güncelleme)** · [Sürüm notları](https://github.com/bkbariskucuk/fissionfield/releases/latest)
+[AppImage indir](https://github.com/bkbariskucuk/fissionfield/releases/latest/download/Fissionfield.AppImage) · [Sürüm notları](https://github.com/bkbariskucuk/fissionfield/releases/latest)
 
-## Kubuntu / Linux kurulumu
+<a name="kubuntu--linux-kurulumu"></a>
+<a name="giriş-yapmadan-güncelleme"></a>
 
-**İlk kez kuruyorsanız** bu komutu Linux veya WSL terminaline yapıştırın. Kurucu [AppImage paketini](https://github.com/bkbariskucuk/fissionfield/releases/latest/download/Fissionfield.AppImage) indirip doğrular ve uygulama menüsüne Fissionfield’ı ekler.
+## Kurulum ve güncelleme
+
+**Linux veya WSL terminalinde aynı komutu kullanın.** İlk kullanımda Fissionfield kurulur ve uygulama menüsüne eklenir. Mevcut Fissionfield veya Serpent Studio AppImage’ı bulunursa aynı yerde güncellenir. Giriş yapmanız gerekmez.
+
+Uygulama açıksa çalışmanızı kaydedip kapatın. **AppImage’ı elle indirdiyseniz terminali dosyanın bulunduğu klasörde açın.**
 
 ```bash
 (
-  src=https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.86.101
-  sha=4ed0e82b79ef85cdb4a25b186d13d46f721d069b4e4e862d31791330886c5aea
+  repo=https://raw.githubusercontent.com/bkbariskucuk/fissionfield
+  rev=6b5b4b6cabda2ad0ec2bae8239515ddd4a844134
+  sha=c78a39867e4fd7a2f104211b82ef357b58c820ec8108d9c99a07b0b9c92c6c9c
   tmp=$(mktemp) || exit 1
   trap 'rm -f "$tmp"' EXIT
-  curl -fsSL "$src/install.py" -o "$tmp" &&
+  curl -fsSL "$repo/$rev/install.py" -o "$tmp" &&
   printf '%s  %s\n' "$sha" "$tmp" | sha256sum -c - &&
   python3 -I "$tmp"
 )
 ```
 
-## Giriş yapmadan güncelleme
-
-**Fissionfield veya Serpent Studio kullanıyorsanız** çalışmanızı kaydedip uygulamayı kapatın. AppImage’ı elle indirdiyseniz terminali o klasörde açın. Komut eski uygulamayı yedekler ve aynı yerde günceller. Projeleriniz ve ayarlarınız korunur.
-
-```bash
-(
-  src=https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.86.101
-  sha=00da0bdb1798ac8574ae9788176371102640edce9471d5b256e9103cfbb167dd
-  tmp=$(mktemp) || exit 1
-  trap 'rm -f "$tmp"' EXIT
-  curl -fsSL "$src/tools/fissionfield-update.py" -o "$tmp" &&
-  printf '%s  %s\n' "$sha" "$tmp" | sha256sum -c - &&
-  python3 -I "$tmp"
-)
-```
-
-Her iki komut için internet bağlantısı, Python 3.8 veya üstü, `curl` ve `sha256sum` gerekir. `sudo` gerekmez. Komutlardaki sürüm numarası doğrulanan betiğe aittir. Kurulacak uygulama [en son kararlı sürümdür](https://github.com/bkbariskucuk/fissionfield/releases/latest).
+Komut [son kararlı sürümü](https://github.com/bkbariskucuk/fissionfield/releases/latest) kullanır. Zaten güncelseniz dosyalarınız değişmez. Güncelleme sırasında eski uygulama yedeklenir, projeleriniz ve ayarlarınız korunur. İnternet bağlantısı, Python 3.8 veya üstü, `curl` ve `sha256sum` gerekir. `sudo` gerekmez.
 
 <details>
-<summary><strong>AppImage dosyam başka bir klasörde veya farklı bir adla kayıtlı</strong></summary>
+<summary><strong>Komut hangi dosyayı günceller?</strong></summary>
 
-Kurucunun varsayılan dizini `~/.local/share/fissionfield/application/` olur. Güncelleyici bu dizini ve eski Serpent Studio kurulum dizinini tanır. Dosyanın adı değiştiyse veya birden fazla kopya varsa güncelleme bloğundaki Python satırını `python3 -I "$tmp" "/tam/yol/uygulamam.AppImage"` olarak değiştirin.
+Arama terminalin açık olduğu klasörü, `~/.local/bin`, `~/Applications` ve kurucunun Fissionfield ile Serpent Studio için kullandığı iki dizini kapsar. Varsayılan kurulum yolu `~/.local/share/fissionfield/application/Fissionfield.AppImage` olur. `XDG_DATA_HOME` ayarlıysa kurucu bu konumu esas alır.
 
-İlk kurulumda daha önce indirdiğiniz güncel resmî paketi kullanmak için kurulum bloğundaki Python satırına `--appimage "/tam/yol/Fissionfield.AppImage"` ekleyin. Kurmadan çalıştırmak isterseniz dosyanın bulunduğu klasörde `chmod +x Fissionfield.AppImage && ./Fissionfield.AppImage` çalıştırın.
+- **Tek kopya bulunursa** güncelleyici dosyayı doğrular. Elle indirdiğiniz taşınabilir paket de kendi konumunda kalır.
+- **Birden fazla kopya bulunursa** yollar listelenir ve işlem durur. Python satırının sonuna `"/tam/yol/uygulamam.AppImage"` ekleyerek hedefi seçin. Dosyanız aranan klasörlerin dışındaysa veya farklı adla tanınmıyorsa yolunu aynı şekilde belirtin.
+- **Kopya bulunamazsa** ilk kurulum yapılır. Yalnızca arama ve sürüm denetimi yapmak için Python satırının sonuna `--check` ekleyin. Bu seçenek kurulum yapmaz.
+- **İndirdiğiniz güncel paketi menüye eklemek için** Python satırının sonuna `--appimage "/tam/yol/Fissionfield.AppImage"` ekleyin. Bu seçenek açıkça kurulum yapar.
 
 </details>
 
 <details>
-<summary><strong>Güncellemeyi denetleme, indirme ve yedekten dönme</strong></summary>
+<summary><strong>İndirme, doğrulama ve yedekten dönme</strong></summary>
 
-- **Yalnızca denetlemek için** güncelleme bloğundaki Python satırının sonuna `--check` ekleyin. Dosyalar değişmez.
-- **İndirme sırasında** `zsync` kuruluysa önce değişen bloklar alınmaya çalışılır. Gerekirse tam paket indirilir. `--delta-only` tam indirmeyi engeller, `--full` doğrudan tam paketi indirir.
-- **Kurulum öncesinde** paketin boyutu ve SHA-256 özeti doğrulanır. Hem yeni paket hem de eski uygulamanın yedeği için boş alan gerekir.
-- **Geri dönmek için** uygulamayı kapatın. Aynı klasördeki `.previous-…` ile biten yedeği eski uygulama adıyla geri kopyalayın. Bu yedek yalnızca AppImage’ı içerir.
+- Komuttaki `rev` denetlenmiş kurucuya aittir. Betik çalıştırılmadan önce SHA-256 özeti doğrulanır. Uygulama sürümü her çalıştırmada GitHub’dan belirlenir.
+- Mevcut kurulum için `zsync` varsa önce değişen bloklar indirilir. Gerekirse tam pakete geçilir. Python satırında `--delta-only` tam indirmeyi engeller, `--full` doğrudan tam paketi indirir.
+- Paketin boyutu ve SHA-256 özeti denetlenir. Yedek ve yeni paket için boş alan gerekir. Aynı klasördeki `.previous-…` uzantılı yedek yalnızca uygulama dosyasını içerir. Geri dönmek için uygulamayı kapatıp yedeği eski dosya adıyla geri kopyalayın.
 
 </details>
 
