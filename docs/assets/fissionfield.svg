@@ -8,43 +8,6 @@
 </defs>
 <g clip-path="url(#plate)">
 <rect width="960" height="196" fill="#112942"/>
-<rect x="510" width="450" height="196" fill="#153148"/>
-<g fill="none" stroke="#234055" stroke-width=".65">
-<path d="M510 0v196"/>
-<path d="M532 0v196"/>
-<path d="M554 0v196"/>
-<path d="M576 0v196"/>
-<path d="M598 0v196"/>
-<path d="M620 0v196"/>
-<path d="M642 0v196"/>
-<path d="M664 0v196"/>
-<path d="M686 0v196"/>
-<path d="M708 0v196"/>
-<path d="M730 0v196"/>
-<path d="M752 0v196"/>
-<path d="M774 0v196"/>
-<path d="M796 0v196"/>
-<path d="M818 0v196"/>
-<path d="M840 0v196"/>
-<path d="M862 0v196"/>
-<path d="M884 0v196"/>
-<path d="M906 0v196"/>
-<path d="M928 0v196"/>
-<path d="M950 0v196"/>
-<path d="M510 10h450"/>
-<path d="M510 32h450"/>
-<path d="M510 54h450"/>
-<path d="M510 76h450"/>
-<path d="M510 98h450"/>
-<path d="M510 120h450"/>
-<path d="M510 142h450"/>
-<path d="M510 164h450"/>
-<path d="M510 186h450"/>
-</g>
-<path d="M521 14h8m-4 -4v8" fill="none" stroke="#56788b" stroke-width="1"/>
-<path d="M521 182h8m-4 -4v8" fill="none" stroke="#56788b" stroke-width="1"/>
-<path d="M941 14h8m-4 -4v8" fill="none" stroke="#56788b" stroke-width="1"/>
-<path d="M941 182h8m-4 -4v8" fill="none" stroke="#56788b" stroke-width="1"/>
 <g transform="translate(119.5235 121.3871) scale(1.422116)">
 <g transform="translate(-56.2531 -40.1266) scale(0.288796) translate(-8 -8)">
   <defs>

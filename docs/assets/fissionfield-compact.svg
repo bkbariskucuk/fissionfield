@@ -8,34 +8,6 @@
 </defs>
 <g clip-path="url(#plate)">
 <rect width="500" height="130" fill="#112942"/>
-<rect x="255" width="245" height="130" fill="#153148"/>
-<g fill="none" stroke="#234055" stroke-width=".65">
-<path d="M255 0v130"/>
-<path d="M273 0v130"/>
-<path d="M291 0v130"/>
-<path d="M309 0v130"/>
-<path d="M327 0v130"/>
-<path d="M345 0v130"/>
-<path d="M363 0v130"/>
-<path d="M381 0v130"/>
-<path d="M399 0v130"/>
-<path d="M417 0v130"/>
-<path d="M435 0v130"/>
-<path d="M453 0v130"/>
-<path d="M471 0v130"/>
-<path d="M489 0v130"/>
-<path d="M255 10h245"/>
-<path d="M255 28h245"/>
-<path d="M255 46h245"/>
-<path d="M255 64h245"/>
-<path d="M255 82h245"/>
-<path d="M255 100h245"/>
-<path d="M255 118h245"/>
-</g>
-<path d="M266 14h8m-4 -4v8" fill="none" stroke="#56788b" stroke-width="1"/>
-<path d="M266 116h8m-4 -4v8" fill="none" stroke="#56788b" stroke-width="1"/>
-<path d="M481 14h8m-4 -4v8" fill="none" stroke="#56788b" stroke-width="1"/>
-<path d="M481 116h8m-4 -4v8" fill="none" stroke="#56788b" stroke-width="1"/>
 <g transform="translate(59.7617 76.6936) scale(0.711058)">
 <g transform="translate(-56.2531 -40.1266) scale(0.288796) translate(-8 -8)">
   <defs>
