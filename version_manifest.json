@@ -1,12 +1,12 @@
 {
-  "latest_version": "v2.4.86.101",
+  "latest_version": "v2.4.87.102",
   "min_supported_version": "v0.2.50.00",
   "mandatory": false,
-  "release_date": "2026-12-06",
-  "release_title": "Fissionfield v2.4.86.101",
-  "release_notes": "- WSL'de cihaz doğrulaması Windows kimlik API'sini doğrudan kullanır. PowerShell yedek yöntemdir. Tanı komutu cihaz kimliğini göstermeden durum kodu verir.\n- Giriş ekranından güncelleme denetlenebilir. Önceki AppImage kurulumları için oturum gerektirmeyen terminal güncelleyicisi, doğrulanmış paketi aynı konuma kurar.\n- Coefficient sekmesinde dal ve matris araçları, serbest kart metni, seçimlerden durum önizlemesi, işlem geçmişi ve bağlama uygun bilgi kartları bulunur.\n- Yeni sürüm bildirimi pencerenin ortasında yenilikleri gösterir. Küçük korlarda eksenel PPF şeridi orantılı çizilir.\n- Büyük girdilerde ayar değişiklikleri, önizleme, veri kütüphanesi keşfi ve ayrıştırma hızlandırıldı. Derlenmiş sürümün kapanışı ve güncelleme arayüzü iyileştirildi.\n- Kaydet işleminin ardından bekleyen dosya açma veya oluşturma işlemi sürdürülür. Kayda engel olan panel hatası açıklanır. Dal bilgi kartı, alan varsa düzenleyicinin yanında açılır.",
-  "sha256": "5758dd6a061b57c1000ad4ed5c30a8a92d1fe05b231319ae323ed781d86386a4",
-  "file_size_bytes": 159681016,
-  "download_url": "https://github.com/bkbariskucuk/serpent-studio/releases/download/v2.4.86.101/Fissionfield.AppImage",
-  "zsync_url": "https://github.com/bkbariskucuk/serpent-studio/releases/download/v2.4.86.101/Fissionfield.AppImage.zsync"
+  "release_date": "2026-12-07",
+  "release_title": "Fissionfield v2.4.87.102",
+  "release_notes": "- Çoklu grafiklerde yatay ve dikey ayırıcılar sürüklenirken grafikler anlık boyutlanır. Kaydırma sırasında çift lejant görünümü giderildi. Nokta bilgisi varsayılan olarak yalnızca imlecin bulunduğu grafikte gösterilir.\n- Core Controls üzerinden reflektör halkalarının ve eksenel kapakların malzemesi, kalınlığı ve sırası düzenlenebilir. İçe aktarılan kor geometrilerinin kesit görünümü iyileştirildi.\n- Gömülü konsolda komutlar aynı Bash oturumunda çalışır. Dosya geçişleri konsol geçmişine kaydedilir. Analiz bittiğinde terminal klasörü etkin dosyayla eşlenebilir.\n- Coefficient görünüm geçişi sadeleştirildi. Sürüme bağlı panel izinleri açık oturumda yenilenir.\n- Demet yakıt sonuçları, Branch ve Moderation Sweep açılır listelerinde çökmeye yol açabilen Qt nesne ömrü sorunu düzeltildi.",
+  "sha256": "1ec30f21f7a76908ec5f9bb2cc582dcf5dee5b8a125b091178edff678662f4c4",
+  "file_size_bytes": 161442296,
+  "download_url": "https://github.com/bkbariskucuk/serpent-studio/releases/download/v2.4.87.102/Fissionfield.AppImage",
+  "zsync_url": "https://github.com/bkbariskucuk/serpent-studio/releases/download/v2.4.87.102/Fissionfield.AppImage.zsync"
 }
