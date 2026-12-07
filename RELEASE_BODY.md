@@ -1,13 +1,10 @@
-# Fissionfield v2.4.86.101
+# Fissionfield v2.4.87.102
 
-- WSL'de cihaz doğrulaması Windows kimlik API'sini doğrudan kullanır. PowerShell yedek yöntemdir. Tanı komutu cihaz kimliğini göstermeden durum kodu verir.
-- Giriş ekranından güncelleme denetlenebilir. Önceki AppImage kurulumları için oturum gerektirmeyen terminal güncelleyicisi, doğrulanmış paketi aynı konuma kurar.
-- Coefficient sekmesinde dal ve matris araçları, serbest kart metni, seçimlerden durum önizlemesi, işlem geçmişi ve bağlama uygun bilgi kartları bulunur.
-- Yeni sürüm bildirimi pencerenin ortasında yenilikleri gösterir. Küçük korlarda eksenel PPF şeridi orantılı çizilir.
-- Büyük girdilerde ayar değişiklikleri, önizleme, veri kütüphanesi keşfi ve ayrıştırma hızlandırıldı. Derlenmiş sürümün kapanışı ve güncelleme arayüzü iyileştirildi.
-- Kaydet işleminin ardından bekleyen dosya açma veya oluşturma işlemi sürdürülür. Kayda engel olan panel hatası açıklanır. Dal bilgi kartı, alan varsa düzenleyicinin yanında açılır.
-
-WSL için yerel kimlik ve lisans testleri yapıldı. Bu sürüm gerçek Windows/WSL üzerinde sınanmadı.
+- Çoklu grafiklerde yatay ve dikey ayırıcılar sürüklenirken grafikler anlık boyutlanır. Kaydırma sırasında çift lejant görünümü giderildi. Nokta bilgisi varsayılan olarak yalnızca imlecin bulunduğu grafikte gösterilir.
+- Core Controls üzerinden reflektör halkalarının ve eksenel kapakların malzemesi, kalınlığı ve sırası düzenlenebilir. İçe aktarılan kor geometrilerinin kesit görünümü iyileştirildi.
+- Gömülü konsolda komutlar aynı Bash oturumunda çalışır. Dosya geçişleri konsol geçmişine kaydedilir. Analiz bittiğinde terminal klasörü etkin dosyayla eşlenebilir.
+- Coefficient görünüm geçişi sadeleştirildi. Sürüme bağlı panel izinleri açık oturumda yenilenir.
+- Demet yakıt sonuçları, Branch ve Moderation Sweep açılır listelerinde çökmeye yol açabilen Qt nesne ömrü sorunu düzeltildi.
 
 ## Giriş yapmadan güncelleme
 
@@ -17,7 +14,7 @@ WSL veya Linux terminalinde, açık çalışmalarınızı kaydedip Fissionfield'
 (
   u=$(mktemp) || exit 1
   trap 'rm -f "$u"' EXIT
-  curl -fsSL https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.86.101/tools/fissionfield-update.py -o "$u" &&
+  curl -fsSL https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.87.102/tools/fissionfield-update.py -o "$u" &&
   echo "00da0bdb1798ac8574ae9788176371102640edce9471d5b256e9103cfbb167dd  $u" | sha256sum -c - &&
   python3 -I "$u"
 )
