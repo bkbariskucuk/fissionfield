@@ -1,10 +1,8 @@
-# Fissionfield v2.4.87.102
+# Fissionfield v2.4.88.103
 
-- Çoklu grafiklerde yatay ve dikey ayırıcılar sürüklenirken grafikler anlık boyutlanır. Kaydırma sırasında çift lejant görünümü giderildi. Nokta bilgisi varsayılan olarak yalnızca imlecin bulunduğu grafikte gösterilir.
-- Core Controls üzerinden reflektör halkalarının ve eksenel kapakların malzemesi, kalınlığı ve sırası düzenlenebilir. İçe aktarılan kor geometrilerinin kesit görünümü iyileştirildi.
-- Gömülü konsolda komutlar aynı Bash oturumunda çalışır. Dosya geçişleri konsol geçmişine kaydedilir. Analiz bittiğinde terminal klasörü etkin dosyayla eşlenebilir.
-- Coefficient görünüm geçişi sadeleştirildi. Sürüme bağlı panel izinleri açık oturumda yenilenir.
-- Demet yakıt sonuçları, Branch ve Moderation Sweep açılır listelerinde çökmeye yol açabilen Qt nesne ömrü sorunu düzeltildi.
+- PPF sunumunda oynatma düğmeleri hizalandı. Tepe faktörü özeti ve renk ölçeği haritanın dışında, genişliğe göre yanında veya altında gösteriliyor.
+- Tekli ve Çoklu Görünüm arasında geçiş animasyonu eklendi. Analiz şeridi ve yan paneller açık ve koyu temada yeniden düzenlendi.
+- Grafikte tıklanan noktanın kartı ve eksen izdüşümleri sabitleniyor. Esc veya boş alana tıklama seçimi temizliyor. Precursor Group logaritmik süre ekseniyle açılıyor.
 
 ## Giriş yapmadan güncelleme
 
@@ -14,7 +12,7 @@ WSL veya Linux terminalinde, açık çalışmalarınızı kaydedip Fissionfield'
 (
   u=$(mktemp) || exit 1
   trap 'rm -f "$u"' EXIT
-  curl -fsSL https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.87.102/tools/fissionfield-update.py -o "$u" &&
+  curl -fsSL https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.88.103/tools/fissionfield-update.py -o "$u" &&
   echo "00da0bdb1798ac8574ae9788176371102640edce9471d5b256e9103cfbb167dd  $u" | sha256sum -c - &&
   python3 -I "$u"
 )
