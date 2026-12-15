@@ -1,8 +1,8 @@
-# Fissionfield v2.4.88.103
+# Fissionfield v2.4.89.104
 
-- PPF sunumunda oynatma düğmeleri hizalandı. Tepe faktörü özeti ve renk ölçeği haritanın dışında, genişliğe göre yanında veya altında gösteriliyor.
-- Tekli ve Çoklu Görünüm arasında geçiş animasyonu eklendi. Analiz şeridi ve yan paneller açık ve koyu temada yeniden düzenlendi.
-- Grafikte tıklanan noktanın kartı ve eksen izdüşümleri sabitleniyor. Esc veya boş alana tıklama seçimi temizliyor. Precursor Group logaritmik süre ekseniyle açılıyor.
+- Analiz Çıktıları’nda A/B işaretleri sürüklenebilir. Ölçek değişiminde seçimler korunur. Çoklu grafiklerin ve araç şeridinin yerleşimi iyileştirildi.
+- Dosya açılışında demetler ve pinler merkezden dışa doğru görünür. Hareketi durdurma ayarı desteklenir.
+- Özellik araması tek satıra indirildi. Sekme odağı, araç ipuçları ve klavye kısayollarının görünümü iyileştirildi.
 
 ## Giriş yapmadan güncelleme
 
@@ -12,7 +12,7 @@ WSL veya Linux terminalinde, açık çalışmalarınızı kaydedip Fissionfield'
 (
   u=$(mktemp) || exit 1
   trap 'rm -f "$u"' EXIT
-  curl -fsSL https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.88.103/tools/fissionfield-update.py -o "$u" &&
+  curl -fsSL https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.89.104/tools/fissionfield-update.py -o "$u" &&
   echo "00da0bdb1798ac8574ae9788176371102640edce9471d5b256e9103cfbb167dd  $u" | sha256sum -c - &&
   python3 -I "$u"
 )
