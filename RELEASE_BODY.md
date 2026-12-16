@@ -1,8 +1,8 @@
-# Fissionfield v2.4.89.104
+# Fissionfield v2.4.90.105
 
-- Analiz Çıktıları’nda A/B işaretleri sürüklenebilir. Ölçek değişiminde seçimler korunur. Çoklu grafiklerin ve araç şeridinin yerleşimi iyileştirildi.
-- Dosya açılışında demetler ve pinler merkezden dışa doğru görünür. Hareketi durdurma ayarı desteklenir.
-- Özellik araması tek satıra indirildi. Sekme odağı, araç ipuçları ve klavye kısayollarının görünümü iyileştirildi.
+- Kor halkaları kaydırıcıyla önizlenebilir. Panel başlıkları çerçevelerden ayrıldı.
+- Hazır katsayılar ve Serpent kartları arasında geçişte seçim anahtarı sabit kalır. Kurulum düğmelerinin kontrastı iyileştirildi.
+- Control study / PID penceresinin açılışı düzeltildi. Bankalar görünümünde üst ve alt katmanlar ayrı incelenebilir.
 
 ## Giriş yapmadan güncelleme
 
@@ -12,7 +12,7 @@ WSL veya Linux terminalinde, açık çalışmalarınızı kaydedip Fissionfield'
 (
   u=$(mktemp) || exit 1
   trap 'rm -f "$u"' EXIT
-  curl -fsSL https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.89.104/tools/fissionfield-update.py -o "$u" &&
+  curl -fsSL https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.90.105/tools/fissionfield-update.py -o "$u" &&
   echo "00da0bdb1798ac8574ae9788176371102640edce9471d5b256e9103cfbb167dd  $u" | sha256sum -c - &&
   python3 -I "$u"
 )
