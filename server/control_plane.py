@@ -90,6 +90,8 @@ CURRENT_SERVER_VERSION = _load_server_version()
 RATE_LIMIT_WINDOW_SECONDS = 300.0
 RATE_LIMIT_MAX_ATTEMPTS = 5
 RATE_LIMIT_LOCKOUT_SECONDS = 300.0
+ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS = 15
+MAX_RATE_LIMITER_KEYS = 4096
 
 
 class LoginRateLimiter:
@@ -97,13 +99,35 @@ class LoginRateLimiter:
 
     def __init__(self, max_attempts: int = RATE_LIMIT_MAX_ATTEMPTS,
                  window_seconds: float = RATE_LIMIT_WINDOW_SECONDS,
-                 lockout_seconds: float = RATE_LIMIT_LOCKOUT_SECONDS) -> None:
+                 lockout_seconds: float = RATE_LIMIT_LOCKOUT_SECONDS,
+                 max_keys: int = MAX_RATE_LIMITER_KEYS) -> None:
         self.max_attempts = max_attempts
         self.window_seconds = window_seconds
         self.lockout_seconds = lockout_seconds
+        self.max_keys = max(64, int(max_keys))
         self._lock = threading.Lock()
         self._failures: Dict[str, List[float]] = {}
         self._lockouts: Dict[str, float] = {}
+
+    def _prune_locked(self, now: float) -> None:
+        for k in [k for k, until in self._lockouts.items() if now >= until]:
+            del self._lockouts[k]
+        for k in list(self._failures.keys()):
+            fresh = [t for t in self._failures[k] if now - t < self.window_seconds]
+            if fresh:
+                self._failures[k] = fresh
+            else:
+                del self._failures[k]
+        excess = len(self._failures) + len(self._lockouts) - self.max_keys
+        if excess > 0 and self._failures:
+            oldest_failures = sorted(self._failures, key=lambda k: self._failures[k][-1])
+            for k in oldest_failures[:excess]:
+                del self._failures[k]
+                excess -= 1
+        if excess > 0 and self._lockouts:
+            oldest_lockouts = sorted(self._lockouts, key=lambda k: self._lockouts[k])
+            for k in oldest_lockouts[:excess]:
+                del self._lockouts[k]
 
     def is_locked(self, key: str) -> Tuple[bool, int]:
         now = time.time()
@@ -118,9 +142,11 @@ class LoginRateLimiter:
     def record_failure(self, key: str) -> Tuple[bool, int]:
         now = time.time()
         with self._lock:
+            self._prune_locked(now)
             timestamps = [t for t in self._failures.get(key, []) if now - t < self.window_seconds]
             timestamps.append(now)
             self._failures[key] = timestamps
+            self._prune_locked(now)
             if len(timestamps) >= self.max_attempts:
                 lockout_until = now + self.lockout_seconds
                 self._lockouts[key] = lockout_until
@@ -140,6 +166,12 @@ class LoginRateLimiter:
 
 
 LOGIN_RATE_LIMITER = LoginRateLimiter()
+ACCOUNT_LOGIN_RATE_LIMITER = LoginRateLimiter(
+    max_attempts=ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS,
+    window_seconds=RATE_LIMIT_WINDOW_SECONDS,
+    lockout_seconds=RATE_LIMIT_LOCKOUT_SECONDS,
+)
+PASSWORD_CHANGE_RATE_LIMITER = LoginRateLimiter()
 
 
 def validate_storage_configuration(db_path: str, database_url: str = '') -> None:
@@ -240,21 +272,38 @@ def sanitize_device_label(value: Any, fallback: str = "Bilinmeyen cihaz") -> str
 class TelemetryRateLimiter:
     """In-memory sliding window rate limiter to protect telemetry endpoints from spam and DoS."""
 
-    def __init__(self, max_requests: int = 30, window_seconds: float = 60.0) -> None:
+    def __init__(self, max_requests: int = 30, window_seconds: float = 60.0,
+                 max_keys: int = MAX_RATE_LIMITER_KEYS) -> None:
         self.max_requests = max_requests
         self.window_seconds = window_seconds
+        self.max_keys = max(64, int(max_keys))
         self._lock = threading.Lock()
         self._requests: Dict[str, List[float]] = {}
+
+    def _prune_locked(self, now: float) -> None:
+        for k in list(self._requests.keys()):
+            fresh = [t for t in self._requests[k] if now - t < self.window_seconds]
+            if fresh:
+                self._requests[k] = fresh
+            else:
+                del self._requests[k]
+        excess = len(self._requests) - self.max_keys
+        if excess > 0:
+            oldest = sorted(self._requests, key=lambda k: self._requests[k][-1])
+            for k in oldest[:excess]:
+                del self._requests[k]
 
     def is_rate_limited(self, key: str) -> bool:
         now = time.time()
         with self._lock:
+            self._prune_locked(now)
             timestamps = [t for t in self._requests.get(key, []) if now - t < self.window_seconds]
             if len(timestamps) >= self.max_requests:
                 self._requests[key] = timestamps
                 return True
             timestamps.append(now)
             self._requests[key] = timestamps
+            self._prune_locked(now)
             return False
 
     def reset_for_tests(self) -> None:
@@ -685,10 +734,23 @@ class Database:
             conn.commit()
             return cur.rowcount > 0
 
+    @staticmethod
+    def _is_valid_role(role: str) -> bool:
+        clean = role.strip()
+        if not clean or len(clean) > 64:
+            return False
+        return not re.search(r"[\x00-\x1f\x7f<>]", clean)
+
     def set_user_role(self, username: str, role: str) -> bool:
+        clean_user = username.strip().lower()
+        clean_role = role.strip()
+        if not self._is_valid_role(clean_role):
+            return False
+        if clean_user == self._admin_username and clean_role != "administrator":
+            return False
         with self._lock, self._get_conn() as conn:
             cur = conn.cursor()
-            cur.execute("UPDATE users SET role = ? WHERE username = ?", (role.strip(), username.strip().lower()))
+            cur.execute("UPDATE users SET role = ? WHERE username = ?", (clean_role, clean_user))
             conn.commit()
             return cur.rowcount > 0
 
@@ -723,12 +785,15 @@ class Database:
             return changed
 
     def set_user_status(self, username: str, is_active: bool) -> bool:
+        clean_user = username.strip().lower()
+        if not is_active and clean_user == self._admin_username:
+            return False
         with self._lock, self._get_conn() as conn:
             cur = conn.cursor()
-            cur.execute("UPDATE users SET is_active = ? WHERE username = ?", (1 if is_active else 0, username.strip().lower()))
+            cur.execute("UPDATE users SET is_active = ? WHERE username = ?", (1 if is_active else 0, clean_user))
             changed = cur.rowcount > 0
             if not is_active:
-                cur.execute("UPDATE sessions SET is_revoked = 1 WHERE username = ?", (username.strip().lower(),))
+                cur.execute("UPDATE sessions SET is_revoked = 1 WHERE username = ?", (clean_user,))
             conn.commit()
             return changed
 
@@ -1318,6 +1383,9 @@ class Database:
             if bound_fp and not data.get("device_fingerprint"):
                 fields.append("device_fingerprint = ?")
                 params.append(bound_fp)
+            if token and data.get("token") == token and not hmac.compare_digest(str(data.get("token") or ""), token_digest):
+                fields.append("token = ?")
+                params.append(token_digest)
             params.extend([token_digest, token])
             cur.execute(
                 f"UPDATE sessions SET {', '.join(fields)} WHERE token = ? OR token = ?",
@@ -1857,36 +1925,77 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
         # Request targets, driver exception strings, and bodies can contain secrets.
         logger.debug("Control-plane HTTP request handled")
 
+    @staticmethod
+    def _trusted_proxy_networks() -> Tuple[Any, ...]:
+        raw = os.environ.get("SERPENT_TRUSTED_PROXIES", "")
+        networks = []
+        for token in raw.split(","):
+            candidate = token.strip()
+            if not candidate:
+                continue
+            try:
+                networks.append(ipaddress.ip_network(candidate, strict=False))
+            except ValueError:
+                continue
+        return tuple(networks)
+
+    @staticmethod
+    def _is_render_env() -> bool:
+        return os.environ.get("RENDER", "").strip().lower() in ("1", "true")
+
+    @classmethod
+    def _is_trusted_proxy_ip(cls, addr: Any, trusted_networks: Tuple[Any, ...]) -> bool:
+        if addr.is_loopback:
+            return True
+        if any(addr in net for net in trusted_networks):
+            return True
+        if cls._is_render_env() and (addr.is_private or addr in ipaddress.ip_network("100.64.0.0/10")):
+            return True
+        return False
+
     def _client_ip(self) -> str:
         peer_ip_str = ""
+        peer_obj = None
         is_peer_trusted = False
+        trusted_networks = ControlPlaneHandler._trusted_proxy_networks()
         client_address = getattr(self, "client_address", None) or ()
         if client_address and len(client_address) > 0:
             try:
                 peer_obj = ipaddress.ip_address(str(client_address[0]))
                 peer_ip_str = str(peer_obj)
-                # Loopback (127.0.0.1, ::1) is trusted local reverse proxy (e.g. Nginx, Render proxy)
-                is_peer_trusted = peer_obj.is_loopback
+                is_peer_trusted = ControlPlaneHandler._is_trusted_proxy_ip(peer_obj, trusted_networks)
             except ValueError:
                 peer_ip_str = str(client_address[0])
 
-        # Cloudflare / trusted edge headers if peer is trusted proxy
+        # Only accept proxy-supplied client IP headers from a verified reverse proxy.
         if is_peer_trusted:
-            for header in ("CF-Connecting-IP", "True-Client-IP"):
-                val = self.headers.get(header, "").strip()
-                if val:
-                    try:
-                        return str(ipaddress.ip_address(val))
-                    except ValueError:
-                        pass
+            if os.environ.get("SERPENT_TRUST_CLOUDFLARE_HEADERS", "").strip().lower() in ("1", "true", "yes"):
+                for header in ("CF-Connecting-IP", "True-Client-IP"):
+                    val = self.headers.get(header, "").strip()
+                    if val:
+                        try:
+                            return str(ipaddress.ip_address(val))
+                        except ValueError:
+                            pass
             forwarded = self.headers.get("X-Forwarded-For", "")
             if forwarded:
-                parts = [p.strip() for p in forwarded.split(",") if p.strip()]
-                for p in reversed(parts):
+                parsed_ips = []
+                for p in forwarded.split(","):
+                    candidate = p.strip()
+                    if not candidate:
+                        continue
                     try:
-                        return str(ipaddress.ip_address(p))
+                        parsed_ips.append(ipaddress.ip_address(candidate))
                     except ValueError:
                         continue
+                # Walk right-to-left skipping configured trusted proxy hops; client-forged
+                # leftmost headers remain untrusted when the proxy appends the real peer.
+                for addr in reversed(parsed_ips):
+                    if any(addr in net for net in trusted_networks) or (peer_obj is not None and addr == peer_obj):
+                        continue
+                    return str(addr)
+                if parsed_ips:
+                    return str(parsed_ips[-1])
 
         if peer_ip_str:
             return peer_ip_str
@@ -1897,11 +2006,16 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
         if not origin:
             return None
         parsed = urllib.parse.urlparse(origin)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return None
         host_header = self.headers.get("Host", "").strip()
-        if parsed.netloc and host_header and parsed.netloc.lower() == host_header.lower():
+        if host_header and parsed.netloc.lower() == host_header.lower():
             return origin
         if parsed.hostname in ("127.0.0.1", "localhost", "::1"):
-            return origin
+            host_hostname = urllib.parse.urlparse(f"//{host_header}").hostname if host_header else None
+            allow_dev_cors = os.environ.get("SERPENT_ALLOW_LOCALHOST_CORS", "").strip().lower() in ("1", "true", "yes")
+            if allow_dev_cors or (host_hostname and host_hostname.lower() in ("127.0.0.1", "localhost", "::1")):
+                return origin
         return None
 
     def _send_json(self, status_code: int, data: Dict[str, Any]) -> None:
@@ -1936,7 +2050,10 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-        self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com; frame-ancestors 'none';")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none';",
+        )
         self.end_headers()
         self.wfile.write(payload)
 
@@ -1964,14 +2081,25 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
     def _handle_request(self, handler) -> None:
         try:
             handler()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
         except RequestError as exc:
-            self._send_json(exc.status, {'status':'error', 'message':str(exc)})
+            try:
+                self._send_json(exc.status, {'status':'error', 'message':str(exc)})
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
         except TimeoutError:
             self.close_connection = True
-            self._send_json(408, {'status':'error', 'message':'Request timed out.'})
+            try:
+                self._send_json(408, {'status':'error', 'message':'Request timed out.'})
+            except (BrokenPipeError, ConnectionResetError):
+                pass
         except Exception as exc:
             logger.error('Control-plane request failed (%s)', type(exc).__name__)
-            self._send_json(503, {'status':'error', 'message':'Service temporarily unavailable. Please retry.'})
+            try:
+                self._send_json(503, {'status':'error', 'message':'Service temporarily unavailable. Please retry.'})
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
 
     def _get_bearer_token(self) -> str:
         auth_header = self.headers.get("Authorization", "")
@@ -2161,7 +2289,10 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
         # Client Authentication Endpoint
         if path in ("/v1/auth/login", "/api/v1/auth/login"):
             client_ip = self._client_ip()
+            username = str(body.get("username", "")).strip().lower()
             locked, remaining = LOGIN_RATE_LIMITER.is_locked(client_ip)
+            if not locked and username:
+                locked, remaining = ACCOUNT_LOGIN_RATE_LIMITER.is_locked(username)
             if locked:
                 self._send_json(429, {
                     "status": "error",
@@ -2170,15 +2301,18 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
                 })
                 return
 
-            username = str(body.get("username", "")).strip().lower()
             password = str(body.get("password", ""))
             client_version = str(body.get("client_version", ""))
             platform = str(body.get("platform", ""))
 
             user = self.db.authenticate_password(username, password)
             if not user:
-                locked_now, wait_time = LOGIN_RATE_LIMITER.record_failure(client_ip)
-                if locked_now:
+                locked_ip, wait_ip = LOGIN_RATE_LIMITER.record_failure(client_ip)
+                locked_acct, wait_acct = (False, 0)
+                if username:
+                    locked_acct, wait_acct = ACCOUNT_LOGIN_RATE_LIMITER.record_failure(username)
+                if locked_ip or locked_acct:
+                    wait_time = max(wait_ip, wait_acct)
                     self._send_json(429, {
                         "status": "error",
                         "message": f"Too many failed login attempts. Account temporarily locked for {wait_time} seconds.",
@@ -2192,6 +2326,8 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
             # for device/policy metadata must not replace this authority snapshot.
             authenticated_credentials = (user["password_hash"], user["salt"])
             LOGIN_RATE_LIMITER.record_success(client_ip)
+            if username:
+                ACCOUNT_LOGIN_RATE_LIMITER.record_success(username)
 
             if not user.get("is_active"):
                 self._send_json(403, {"status": "error", "message": "Account suspended by administrator."})
@@ -2367,10 +2503,28 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
             if not valid or not session_data:
                 self._send_json(401, {"status": "error", "message": "Sign in again to change your password."})
                 return
+            pw_key = session_data["username"]
+            locked, remaining = PASSWORD_CHANGE_RATE_LIMITER.is_locked(pw_key)
+            if locked:
+                self._send_json(429, {
+                    "status": "error",
+                    "message": f"Too many failed password attempts. Please wait {remaining} seconds before retrying.",
+                    "retry_after": remaining,
+                })
+                return
             ok, result = self.db.change_user_password(token, str(body.get("current_password", "")), str(body.get("new_password", "")))
             if not ok:
-                self._send_json(403, {"status": "error", "message": result})
+                locked_now, wait_time = PASSWORD_CHANGE_RATE_LIMITER.record_failure(pw_key)
+                if locked_now:
+                    self._send_json(429, {
+                        "status": "error",
+                        "message": f"Too many failed password attempts. Please wait {wait_time} seconds before retrying.",
+                        "retry_after": wait_time,
+                    })
+                else:
+                    self._send_json(403, {"status": "error", "message": result})
                 return
+            PASSWORD_CHANGE_RATE_LIMITER.record_success(pw_key)
             license_user = {
                 "username": session_data["username"],
                 "role": session_data.get("role", "tester"),
@@ -2455,7 +2609,10 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/admin/api/login":
             client_ip = self._client_ip()
+            u = str(body.get("username", "")).strip().lower()
             locked, remaining = LOGIN_RATE_LIMITER.is_locked(client_ip)
+            if not locked and u:
+                locked, remaining = ACCOUNT_LOGIN_RATE_LIMITER.is_locked(u)
             if locked:
                 self._send_json(429, {
                     "status": "error",
@@ -2464,13 +2621,14 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
                 })
                 return
 
-            u = str(body.get("username", "")).strip().lower()
             p = str(body.get("password", ""))
             user = self.db.authenticate_password(u, p)
 
             if (user and user["role"] == "administrator" and user["is_active"]
                     and (not user["expires_at"] or user["expires_at"] > time.time())):
                 LOGIN_RATE_LIMITER.record_success(client_ip)
+                if u:
+                    ACCOUNT_LOGIN_RATE_LIMITER.record_success(u)
                 adm_token = self.db.create_session(
                     user["id"], user["username"], "web-admin", "browser",
                     expected_credentials=(user["password_hash"], user["salt"]),
@@ -2480,8 +2638,12 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
                     return
                 self._send_json(200, {"status": "ok", "token": adm_token, "username": user["username"]})
             else:
-                locked_now, wait_time = LOGIN_RATE_LIMITER.record_failure(client_ip)
-                if locked_now:
+                locked_ip, wait_ip = LOGIN_RATE_LIMITER.record_failure(client_ip)
+                locked_acct, wait_acct = (False, 0)
+                if u:
+                    locked_acct, wait_acct = ACCOUNT_LOGIN_RATE_LIMITER.record_failure(u)
+                if locked_ip or locked_acct:
+                    wait_time = max(wait_ip, wait_acct)
                     self._send_json(429, {
                         "status": "error",
                         "message": f"Too many failed login attempts. Account temporarily locked for {wait_time} seconds.",
@@ -2584,16 +2746,23 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
             if path == "/admin/api/users/set-role":
                 u = str(body.get("username", "")).strip().lower()
                 role = str(body.get("role", "tester")).strip()
-                if not role:
-                    self._send_json(400, {"status": "error", "message": "Role cannot be empty."})
+                if not self.db._is_valid_role(role):
+                    self._send_json(400, {"status": "error", "message": "Role cannot be empty or contain invalid characters."})
+                    return
+                if u in (self.db._admin_username, session_data["username"]) and role != "administrator":
+                    self._send_json(400, {"status": "error", "message": "Cannot remove administrator role from this account."})
                     return
                 ok = self.db.set_user_role(u, role)
                 self._send_json(200 if ok else 400, {"status": "ok" if ok else "error", "role": role})
                 return
 
             if path == "/admin/api/users/toggle-status":
-                u = str(body.get("username", ""))
-                active = bool(body.get("is_active", True))
+                u = str(body.get("username", "")).strip().lower()
+                raw_active = body.get("is_active", True)
+                active = raw_active.strip().lower() not in ("0", "false", "no") if isinstance(raw_active, str) else bool(raw_active)
+                if not active and u in (self.db._admin_username, session_data["username"]):
+                    self._send_json(400, {"status": "error", "message": "Cannot suspend the active or bootstrap administrator account."})
+                    return
                 ok = self.db.set_user_status(u, active)
                 self._send_json(200 if ok else 400, {"status": "ok" if ok else "error", "is_active": active})
                 return
@@ -2606,7 +2775,10 @@ class ControlPlaneHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             if path == "/admin/api/users/delete":
-                u = str(body.get("username", ""))
+                u = str(body.get("username", "")).strip().lower()
+                if u == session_data["username"]:
+                    self._send_json(400, {"status": "error", "message": "Cannot delete your active administrator account."})
+                    return
                 ok = self.db.delete_user(u)
                 self._send_json(200 if ok else 400, {"status": "ok" if ok else "error"})
                 return
@@ -2673,129 +2845,209 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
   <style>
     :root {
       color-scheme: light;
-      /* Azure Glass Sky — Splash Identity (#D5EBFB → #9CC6EE crystal glass) */
-      --bg-deep: #D5EBFB;
-      --bg-base: #CFE7F9;
-      --bg-surface: rgba(255, 255, 255, 0.60);
-      --bg-surface-elevated: rgba(255, 255, 255, 0.78);
-      --bg-surface-card: rgba(255, 255, 255, 0.58);
-      --bg-input: rgba(255, 255, 255, 0.88);
-      --surface-hover: rgba(2, 132, 199, 0.08);
-      
-      /* Sapphire Hairline Borders (Crystal Edge, #0284C7 family) */
-      --border-stone-faint: rgba(2, 132, 199, 0.08);
-      --border-stone: rgba(2, 132, 199, 0.16);
-      --border-stone-hover: rgba(2, 132, 199, 0.32);
-      
-      /* Navy Enamel Typography (Splash logo family) */
-      --text-main: #0A3A66;
-      --text-soft: #23527C;
-      --text-muted: #456F94;
-      --text-dim: #7396B4;
-      
-      /* Sapphire Action Spectrum (Splash buttons #0284C7 → #0EA5E9) */
-      --sapphire: #0284C7;
-      --sapphire-deep: #0369A1;
-      --sapphire-light: #0EA5E9;
-      
-      /* Alpine Health / Success (light-glass tuned) */
+      /* Fissionfield Telemetry — Slate Porcelain + Sapphire */
+      --bg-canvas: #F3F6FA;
+      --bg-canvas-grad-a: rgba(2, 132, 199, 0.08);
+      --bg-canvas-grad-b: rgba(14, 165, 233, 0.06);
+      --bg-surface: #FFFFFF;
+      --bg-surface-alt: #F7FAFC;
+      --bg-surface-elevated: #FFFFFF;
+      --bg-surface-card: rgba(255, 255, 255, 0.90);
+      --bg-rail: #E9EFF6;
+      --bg-input: #FFFFFF;
+      --surface-hover: rgba(11, 99, 166, 0.055);
+      --bg-table-head: #F5F8FB;
+      --row-hover: rgba(2, 132, 199, 0.045);
+
+      --border-stone-faint: #EEF2F7;
+      --border-stone: #DCE4EE;
+      --border-stone-hover: #AEBFD2;
+
+      --text-main: #0F2138;
+      --text-soft: #2E4660;
+      --text-muted: #587089;
+      --text-dim: #7C92A8;
+
+      --sapphire: #0B63A6;
+      --sapphire-deep: #094D82;
+      --sapphire-light: #0284C7;
+      --sapphire-glow: rgba(11, 99, 166, 0.16);
+
       --pine: #059669;
       --pine-deep: #047857;
       --pine-light: #047857;
       --pine-subtle: rgba(5, 150, 105, 0.10);
-      --pine-border: rgba(5, 150, 105, 0.30);
-      
-      /* Glacial Stream / Telemetry (Sapphire family) */
+      --pine-border: rgba(5, 150, 105, 0.28);
+
       --stream: #0284C7;
       --stream-light: #0369A1;
-      --stream-subtle: rgba(2, 132, 199, 0.10);
-      --stream-border: rgba(2, 132, 199, 0.30);
-      
-      /* Ochre (Warnings, Restricted, light-glass tuned) */
+      --stream-subtle: rgba(2, 132, 199, 0.09);
+      --stream-border: rgba(2, 132, 199, 0.26);
+
       --ochre: #D97706;
       --ochre-light: #B45309;
-      --ochre-subtle: rgba(217, 119, 6, 0.12);
-      --ochre-border: rgba(217, 119, 6, 0.34);
-      
-      /* Terracotta (Exceptions, Danger, light-glass tuned) */
+      --ochre-subtle: rgba(217, 119, 6, 0.11);
+      --ochre-border: rgba(217, 119, 6, 0.30);
+
       --terracotta: #DC2626;
       --terracotta-dark: #B91C1C;
-      --terracotta-subtle: rgba(220, 38, 38, 0.10);
-      --terracotta-border: rgba(220, 38, 38, 0.30);
-      
-      /* Daylight Soft Shadows */
-      --shadow-sm: 0 2px 8px rgba(10, 58, 102, 0.08);
-      --shadow-md: 0 8px 24px rgba(10, 58, 102, 0.12);
-      --shadow-lg: 0 16px 40px rgba(10, 58, 102, 0.18);
+      --terracotta-subtle: rgba(220, 38, 38, 0.09);
+      --terracotta-border: rgba(220, 38, 38, 0.26);
+
+      --shadow-xs: 0 1px 2px rgba(15, 33, 56, 0.05);
+      --shadow-sm: 0 1px 3px rgba(15, 33, 56, 0.05), 0 6px 18px -10px rgba(15, 33, 56, 0.10);
+      --shadow-md: 0 4px 14px -4px rgba(15, 33, 56, 0.10), 0 14px 32px -16px rgba(15, 33, 56, 0.14);
+      --shadow-lg: 0 22px 56px -18px rgba(15, 33, 56, 0.28);
+      --backdrop-scrim: rgba(15, 33, 56, 0.38);
+      --topo-opacity: 0.34;
     }
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif; }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      /* Fissionfield Telemetry — Füme Observatory */
+      --bg-canvas: #0F141B;
+      --bg-canvas-grad-a: rgba(56, 189, 248, 0.09);
+      --bg-canvas-grad-b: rgba(14, 165, 233, 0.06);
+      --bg-surface: #171E27;
+      --bg-surface-alt: #131A22;
+      --bg-surface-elevated: #1E2733;
+      --bg-surface-card: rgba(23, 30, 39, 0.88);
+      --bg-rail: #131A22;
+      --bg-input: #111820;
+      --surface-hover: rgba(56, 189, 248, 0.08);
+      --bg-table-head: #1C2530;
+      --row-hover: rgba(56, 189, 248, 0.06);
+
+      --border-stone-faint: rgba(148, 163, 184, 0.10);
+      --border-stone: rgba(148, 163, 184, 0.18);
+      --border-stone-hover: rgba(56, 189, 248, 0.36);
+
+      --text-main: #EAF0F6;
+      --text-soft: #C3D0DE;
+      --text-muted: #8FA3B8;
+      --text-dim: #6C8198;
+
+      --sapphire: #0EA5E9;
+      --sapphire-deep: #38BDF8;
+      --sapphire-light: #38BDF8;
+      --sapphire-glow: rgba(56, 189, 248, 0.22);
+
+      --pine: #10B981;
+      --pine-deep: #34D399;
+      --pine-light: #34D399;
+      --pine-subtle: rgba(16, 185, 129, 0.14);
+      --pine-border: rgba(52, 211, 153, 0.32);
+
+      --stream: #38BDF8;
+      --stream-light: #7DD3FC;
+      --stream-subtle: rgba(56, 189, 248, 0.13);
+      --stream-border: rgba(56, 189, 248, 0.32);
+
+      --ochre: #F59E0B;
+      --ochre-light: #FBBF24;
+      --ochre-subtle: rgba(245, 158, 11, 0.14);
+      --ochre-border: rgba(251, 191, 36, 0.34);
+
+      --terracotta: #F87171;
+      --terracotta-dark: #FCA5A5;
+      --terracotta-subtle: rgba(248, 113, 113, 0.14);
+      --terracotta-border: rgba(248, 113, 113, 0.34);
+
+      --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.32);
+      --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+      --shadow-md: 0 10px 28px -12px rgba(0, 0, 0, 0.52);
+      --shadow-lg: 0 24px 60px -16px rgba(0, 0, 0, 0.72);
+      --backdrop-scrim: rgba(4, 8, 14, 0.68);
+      --topo-opacity: 0.42;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, sans-serif;
+    }
+
     body {
-      background-color: var(--bg-deep);
+      background-color: var(--bg-canvas);
       background-image:
-        radial-gradient(ellipse 90% 45% at 50% -5%, rgba(255, 255, 255, 0.55), transparent 70%),
-        radial-gradient(ellipse 60% 35% at 95% 100%, rgba(2, 132, 199, 0.10), transparent 60%),
-        linear-gradient(160deg, #D5EBFB 0%, #B8DAF4 35%, #9CC6EE 75%, #C4E2F8 100%);
+        radial-gradient(ellipse 75% 45% at 15% -10%, var(--bg-canvas-grad-a), transparent 65%),
+        radial-gradient(ellipse 55% 40% at 92% 102%, var(--bg-canvas-grad-b), transparent 60%);
       background-attachment: fixed;
       color: var(--text-main);
-      padding: 24px 20px 48px;
+      padding: 20px 20px 48px;
       min-height: 100vh;
+      line-height: 1.45;
       -webkit-font-smoothing: antialiased;
+      transition: background-color 0.2s ease, color 0.2s ease;
     }
+
     #topoCanvas {
       position: fixed;
-      top: 0;
-      left: 0;
+      inset: 0;
       width: 100vw;
       height: 100vh;
       z-index: 0;
       pointer-events: none;
+      opacity: var(--topo-opacity);
     }
-    .container { max-width: 1320px; margin: 0 auto; position: relative; z-index: 1; }
-    
-    /* HEADER: Observatory & Command Bar */
+
+    .container { max-width: 1480px; margin: 0 auto; position: relative; z-index: 1; }
+
+    /* HEADER: Observatory Command Bar */
     header {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 16px 24px;
+      gap: 16px;
+      padding: 14px 20px;
       background: var(--bg-surface-card);
-      backdrop-filter: blur(12px);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
       border: 1px solid var(--border-stone);
-      border-radius: 14px;
-      margin-bottom: 22px;
-      box-shadow: var(--shadow-md);
-      position: relative;
-      overflow: hidden;
+      border-radius: 16px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow-sm);
     }
-    header::before {
-      content: '';
-      position: absolute;
-      top: 0; left: 0; right: 0; height: 1px;
-      background: linear-gradient(90deg, transparent, rgba(2, 132, 199, 0.45), rgba(56, 189, 248, 0.35), transparent);
-    }
-    .brand-wrap { display: flex; align-items: center; gap: 14px; }
+
+    .brand-wrap { display: flex; align-items: center; gap: 14px; min-width: 0; }
     .brand-icon {
-      width: 44px;
-      height: 44px;
+      width: 42px;
+      height: 42px;
       border-radius: 12px;
-      background: linear-gradient(135deg, rgba(2, 132, 199, 0.14), rgba(56, 189, 248, 0.10));
-      border: 1px solid var(--border-stone-hover);
+      background: var(--stream-subtle);
+      border: 1px solid var(--stream-border);
       display: flex;
       align-items: center;
       justify-content: center;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
       flex-shrink: 0;
     }
     h1 {
       font-size: 19px;
       font-weight: 700;
       color: var(--text-main);
+      letter-spacing: -0.3px;
+      line-height: 1.2;
       display: flex;
       align-items: center;
       gap: 10px;
-      letter-spacing: -0.2px;
     }
+    .brand-meta {
+      margin-top: 4px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .brand-subtitle {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
     .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
       font-size: 11px;
       padding: 3px 10px;
       border-radius: 99px;
@@ -2803,7 +3055,9 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       color: var(--stream-light);
       border: 1px solid var(--stream-border);
       font-weight: 600;
-      letter-spacing: 0.3px;
+      letter-spacing: 0.15px;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
     }
     .status-pill {
       font-size: 11.5px;
@@ -2822,190 +3076,217 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       height: 7px;
       border-radius: 50%;
       background: var(--pine-light);
-      box-shadow: 0 0 8px rgba(5, 150, 105, 0.45);
-      animation: pulse 2.5s infinite;
+      animation: pulse 2.4s ease-in-out infinite;
     }
     @keyframes pulse {
-      0% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.35; transform: scale(0.85); }
-      100% { opacity: 1; transform: scale(1); }
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.84); }
     }
-    
-    .auth-actions { display: flex; align-items: center; gap: 10px; }
+
+    .auth-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
     .user-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: var(--bg-surface-alt);
+      padding: 6px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border-stone);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-soft);
+    }
+
+    /* SEGMENTED NAVIGATION RAIL */
+    .tabs {
       display: flex;
       align-items: center;
-      gap: 8px;
-      background: var(--bg-surface-elevated);
-      padding: 6px 13px;
-      border-radius: 8px;
+      gap: 4px;
+      padding: 5px;
+      background: var(--bg-rail);
       border: 1px solid var(--border-stone);
-      font-size: 13px;
-      font-weight: 500;
-      color: var(--sapphire-deep);
+      border-radius: 13px;
+      margin-bottom: 16px;
+      overflow-x: auto;
+      scrollbar-width: thin;
     }
-    
-    /* STATS OVERVIEW CARDS: Geological Specimen Boxes */
+    .tab-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-muted);
+      padding: 9px 14px;
+      border-radius: 9px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 12.5px;
+      transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      user-select: none;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .tab-btn:hover {
+      color: var(--text-main);
+      background: var(--surface-hover);
+    }
+    .tab-btn.active {
+      background: var(--bg-surface);
+      color: var(--sapphire-deep);
+      border-color: var(--border-stone);
+      box-shadow: var(--shadow-xs);
+    }
+    .tab-badge {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 99px;
+      background: var(--surface-hover);
+      color: var(--text-soft);
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      transition: background-color 0.16s ease, color 0.16s ease;
+    }
+    .tab-btn.active .tab-badge {
+      background: var(--sapphire);
+      color: #FFFFFF;
+    }
+
+    /* METRICS DISCLOSURE & KPI GRID */
+    .metrics-disclosure { margin-bottom: 16px; }
+    .metrics-disclosure summary {
+      list-style: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      color: var(--text-soft);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 9px;
+      background: var(--bg-surface-card);
+      border: 1px solid var(--border-stone);
+      user-select: none;
+      transition: border-color 0.15s ease, color 0.15s ease;
+    }
+    .metrics-disclosure summary::-webkit-details-marker { display: none; }
+    .metrics-disclosure summary::before {
+      content: '';
+      width: 7px;
+      height: 7px;
+      border-right: 1.8px solid currentColor;
+      border-bottom: 1.8px solid currentColor;
+      transform: rotate(-45deg);
+      transition: transform 0.18s ease;
+      margin-right: 2px;
+    }
+    .metrics-disclosure[open] summary { margin-bottom: 12px; color: var(--text-main); }
+    .metrics-disclosure[open] summary::before { transform: rotate(45deg); }
+    .metrics-disclosure summary:hover { border-color: var(--border-stone-hover); color: var(--text-main); }
+
     .stats-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-      gap: 16px;
-      margin-bottom: 24px;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
     }
     .stat-card {
       background: var(--bg-surface-card);
       backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
       border: 1px solid var(--border-stone);
       border-radius: 14px;
-      padding: 20px 22px;
+      padding: 16px 18px;
       display: flex;
       justify-content: space-between;
-      align-items: center;
-      transition: all 0.25s ease;
+      align-items: flex-start;
+      gap: 12px;
+      transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
       box-shadow: var(--shadow-sm);
       position: relative;
       overflow: hidden;
+      min-height: 106px;
     }
+    .stat-card::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2.5px;
+      opacity: 0.78;
+    }
+    .stat-card.card-pine::before { background: var(--pine); }
+    .stat-card.card-ochre::before { background: var(--ochre); }
+    .stat-card.card-terracotta::before { background: var(--terracotta); }
+    .stat-card.card-glacial::before { background: var(--stream); }
+    .stat-card.card-sapphire::before { background: var(--sapphire); }
     .stat-card:hover {
       border-color: var(--border-stone-hover);
       transform: translateY(-2px);
       box-shadow: var(--shadow-md);
     }
-    .stat-card::after {
-      content: '';
-      position: absolute;
-      bottom: 0; left: 0; right: 0; height: 2px;
-      background: transparent;
-      transition: background 0.25s ease;
-    }
-    .stat-card.card-pine:hover::after { background: var(--pine); }
-    .stat-card.card-ochre:hover::after { background: var(--ochre-light); }
-    .stat-card.card-terracotta:hover::after { background: var(--terracotta); }
-    .stat-card.card-glacial:hover::after { background: var(--stream-light); }
-    .stat-card.card-sapphire:hover::after { background: var(--sapphire); }
-    
+
     .stat-info h4 {
-      font-size: 11.5px;
+      font-size: 11px;
       text-transform: uppercase;
-      letter-spacing: 0.8px;
+      letter-spacing: 0.65px;
       color: var(--text-muted);
-      margin-bottom: 6px;
-      font-weight: 600;
+      margin-bottom: 8px;
+      font-weight: 700;
     }
     .stat-number {
       font-size: 28px;
-      font-weight: 700;
+      font-weight: 800;
       color: var(--text-main);
-      letter-spacing: -0.5px;
-      line-height: 1.1;
+      letter-spacing: -0.7px;
+      line-height: 1.05;
+      font-variant-numeric: tabular-nums;
     }
     .stat-sub {
       font-size: 11.5px;
       color: var(--text-dim);
-      margin-top: 6px;
-      font-weight: 400;
+      margin-top: 7px;
+      line-height: 1.35;
     }
     .stat-icon {
-      width: 44px;
-      height: 44px;
-      border-radius: 12px;
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
       display: flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
       border: 1px solid transparent;
     }
-    .stat-icon-pine {
-      background: var(--pine-subtle);
-      color: var(--pine-light);
-      border-color: var(--pine-border);
-    }
-    .stat-icon-ochre {
-      background: var(--ochre-subtle);
-      color: var(--ochre-light);
-      border-color: var(--ochre-border);
-    }
-    .stat-icon-terracotta {
-      background: var(--terracotta-subtle);
-      color: var(--terracotta);
-      border-color: var(--terracotta-border);
-    }
-    .stat-icon-glacial {
-      background: var(--stream-subtle);
-      color: var(--stream-light);
-      border-color: var(--stream-border);
-    }
-    
-    /* TABS: Field Log Indices */
-    .tabs {
-      display: flex;
-      gap: 10px;
-      margin-bottom: 22px;
-      border-bottom: 1px solid var(--border-stone);
-      padding-bottom: 12px;
-    }
-    .tab-btn {
-      background: var(--bg-surface);
-      border: 1px solid var(--border-stone);
-      color: var(--text-muted);
-      padding: 10px 18px;
-      border-radius: 9px;
-      cursor: pointer;
-      font-weight: 500;
-      font-size: 13px;
-      transition: all 0.2s ease;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      user-select: none;
-    }
-    .tab-btn:hover {
-      color: var(--text-main);
-      border-color: var(--border-stone-hover);
-      background: var(--bg-surface-elevated);
-    }
-    .tab-btn.active {
-      background: rgba(2, 132, 199, 0.12);
-      color: var(--sapphire-deep);
-      border-color: rgba(2, 132, 199, 0.35);
-      font-weight: 600;
-    }
-    .tab-badge {
-      font-size: 11px;
-      padding: 1px 7px;
-      border-radius: 99px;
-      background: rgba(2, 132, 199, 0.10);
-      color: var(--text-soft);
-      font-weight: 600;
-      transition: all 0.2s;
-    }
-    .tab-btn.active .tab-badge {
-      background: var(--sapphire);
-      color: #FFFFFF;
-      font-weight: 700;
-    }
-    
-    /* CARDS: Granite Tablet */
+    .stat-icon-pine { background: var(--pine-subtle); color: var(--pine-light); border-color: var(--pine-border); }
+    .stat-icon-ochre { background: var(--ochre-subtle); color: var(--ochre-light); border-color: var(--ochre-border); }
+    .stat-icon-terracotta { background: var(--terracotta-subtle); color: var(--terracotta); border-color: var(--terracotta-border); }
+    .stat-icon-glacial { background: var(--stream-subtle); color: var(--stream-light); border-color: var(--stream-border); }
+
+    /* CARDS */
     .card {
       background: var(--bg-surface-card);
       backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
       border: 1px solid var(--border-stone);
-      border-radius: 14px;
-      padding: 24px;
-      margin-bottom: 24px;
+      border-radius: 15px;
+      padding: 20px 22px;
+      margin-bottom: 16px;
       box-shadow: var(--shadow-sm);
     }
     .card-header {
       display: flex;
       justify-content: space-between;
-      align-items: center;
-      margin-bottom: 18px;
+      align-items: flex-start;
+      margin-bottom: 16px;
       flex-wrap: wrap;
       gap: 12px;
     }
     .card-title {
-      font-size: 16px;
-      font-weight: 600;
+      font-size: 15.5px;
+      font-weight: 700;
       color: var(--text-main);
       display: flex;
       align-items: center;
@@ -3015,31 +3296,62 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     .card-subtitle {
       font-size: 12.5px;
       color: var(--text-muted);
-      margin-top: 4px;
-      line-height: 1.4;
+      margin-top: 3px;
+      max-width: 78ch;
+      line-height: 1.5;
     }
-    
-    /* SEARCH & FILTER CONTROLS */
+
+    /* POLICY GRID */
+    .policy-item {
+      background: var(--bg-surface-alt);
+      border: 1px solid var(--border-stone);
+      border-radius: 11px;
+      padding: 12px 14px;
+    }
+    .policy-item strong {
+      display: block;
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.45px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .policy-value {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--sapphire-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .policy-note {
+      display: block;
+      font-size: 11.5px;
+      color: var(--text-dim);
+      margin-top: 2px;
+    }
+
+    /* SEARCH, FILTER, SEGMENTED SWITCH */
     .search-input-wrap {
       position: relative;
       display: flex;
       align-items: center;
-      min-width: 270px;
+      min-width: 175px;
+      flex: 0 1 200px;
+    }
+    #filterUserLicenses {
+      max-width: 150px;
+      padding: 6px 8px;
+      font-size: 12px;
     }
     .search-input {
       width: 100%;
       background: var(--bg-input);
       border: 1px solid var(--border-stone);
       color: var(--text-main);
-      padding: 8px 14px 8px 34px;
-      border-radius: 8px;
-      font-size: 13px;
+      padding: 8px 12px 8px 34px;
+      border-radius: 9px;
+      font-size: 12.5px;
       outline: none;
-      transition: all 0.2s ease;
-    }
-    .search-input:focus {
-      border-color: var(--sapphire);
-      box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.16);
+      transition: border-color 0.16s ease, box-shadow 0.16s ease;
     }
     .search-icon-svg {
       position: absolute;
@@ -3047,140 +3359,149 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       pointer-events: none;
       color: var(--text-dim);
     }
-    
-    /* FORMS & INPUTS: Deep Mineral Fields */
-    .form-row { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 14px; align-items: center; }
-    input, select {
-      background: var(--bg-input);
-      border: 1px solid var(--border-stone);
-      color: var(--text-main);
-      padding: 10px 14px;
+    .segmented-group {
+      display: inline-flex;
+      gap: 2px;
+      background: var(--bg-rail);
+      padding: 3px;
       border-radius: 9px;
-      font-size: 13px;
-      outline: none;
-      transition: all 0.2s ease;
-    }
-    input::placeholder { color: var(--text-dim); }
-    textarea {
-      background: var(--bg-input);
       border: 1px solid var(--border-stone);
-      color: var(--text-main);
-      padding: 10px 14px;
-      border-radius: 9px;
-      font-size: 13px;
-      font-family: inherit;
-      outline: none;
-      transition: all 0.2s ease;
-      width: 100%;
-      resize: vertical;
-      box-sizing: border-box;
     }
-    textarea::placeholder { color: var(--text-dim); }
-    textarea:focus {
-      border-color: var(--sapphire);
-      box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.16);
-    }
-    
-    /* Hypsometric Version Distribution Bars */
-    .vbar-row { display: flex; align-items: center; gap: 10px; }
-    .vbar-label { font-size: 12px; font-weight: 700; font-family: monospace; color: var(--text-main); min-width: 92px; }
-    .vbar-track { flex: 1; height: 10px; border-radius: 99px; background: rgba(2, 132, 199, 0.08); overflow: hidden; }
-    .vbar-fill { height: 100%; border-radius: 99px; transition: width 0.4s ease; }
-    .vbar-count { font-size: 12px; font-weight: 600; color: var(--text-soft); min-width: 72px; text-align: right; }
-    input:focus, select:focus {
-      border-color: var(--sapphire);
-      box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.16);
-    }
-    
-    /* BUTTONS: Tactile Natural Controls */
-    button.btn {
-      background: linear-gradient(135deg, var(--sapphire), var(--sapphire-light));
-      color: #FFFFFF;
+    .segmented-group .btn-secondary {
+      font-size: 11.5px;
+      padding: 5px 10px;
       border: none;
-      padding: 9px 16px;
+      background: transparent;
+      color: var(--text-muted);
+      border-radius: 6px;
+    }
+    .segmented-group .btn-secondary.active {
+      background: var(--bg-surface);
+      color: var(--sapphire-deep);
+      box-shadow: var(--shadow-xs);
+    }
+
+    /* FORMS & INPUTS */
+    .form-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
+    .toolbar-row, .password-field, .form-actions { display: flex; align-items: center; gap: 8px; }
+    .toolbar-row { flex-wrap: wrap; }
+    .password-field { flex: 1 1 220px; }
+    .password-field input { flex: 1; min-width: 0; }
+    .form-actions { flex-wrap: wrap; justify-content: flex-end; }
+    .form-label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 500; color: var(--text-soft); }
+    .form-help { font-size: 12.5px; line-height: 1.5; color: var(--text-muted); }
+
+    input, select, textarea {
+      background: var(--bg-input);
+      border: 1px solid var(--border-stone);
+      color: var(--text-main);
+      padding: 8px 12px;
+      border-radius: 9px;
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+    }
+    textarea { width: 100%; resize: vertical; font-family: inherit; }
+    input::placeholder, textarea::placeholder { color: var(--text-dim); }
+    input:focus, select:focus, textarea:focus, .search-input:focus {
+      border-color: var(--sapphire-light);
+      box-shadow: 0 0 0 3px var(--sapphire-glow);
+    }
+
+    /* Version Distribution Bars */
+    .vbar-row { display: flex; align-items: center; gap: 12px; }
+    .vbar-label {
+      font-size: 12px;
+      font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--text-main);
+      min-width: 96px;
+    }
+    .vbar-track {
+      flex: 1;
+      height: 9px;
+      border-radius: 99px;
+      background: var(--surface-hover);
+      overflow: hidden;
+      border: 1px solid var(--border-stone-faint);
+    }
+    .vbar-fill { height: 100%; border-radius: 99px; transition: width 0.35s ease; }
+    .vbar-count {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-soft);
+      min-width: 72px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* BUTTONS */
+    button.btn {
+      background: var(--sapphire);
+      color: #FFFFFF;
+      border: 1px solid transparent;
+      padding: 8px 14px;
       border-radius: 9px;
       font-weight: 600;
-      font-size: 13px;
+      font-size: 12.5px;
       cursor: pointer;
-      transition: all 0.2s ease;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
       display: inline-flex;
       align-items: center;
-      gap: 7px;
+      gap: 6px;
       user-select: none;
-      box-shadow: 0 2px 6px rgba(2, 132, 199, 0.28);
+      white-space: nowrap;
     }
-    button.btn:hover {
-      background: linear-gradient(135deg, var(--sapphire-deep), var(--sapphire));
-      box-shadow: 0 4px 12px rgba(2, 132, 199, 0.35);
-      transform: translateY(-1px);
-    }
-    button.btn:active { transform: translateY(0); }
-    
+    button.btn:hover { background: var(--sapphire-deep); }
+    button.btn:active { transform: translateY(1px); }
+    button.btn:disabled { opacity: 0.52; cursor: not-allowed; }
+
     button.btn-secondary {
-      background: var(--bg-surface-elevated);
+      background: var(--bg-surface-alt);
       color: var(--text-soft);
       border: 1px solid var(--border-stone);
-      box-shadow: none;
     }
     button.btn-secondary:hover {
-      background: var(--bg-surface-elevated);
+      background: var(--surface-hover);
       border-color: var(--border-stone-hover);
       color: var(--text-main);
     }
-    
     button.btn-secondary.active {
-      background: rgba(2, 132, 199, 0.14);
+      background: var(--stream-subtle);
       color: var(--sapphire-deep);
-      font-weight: 600;
+      border-color: var(--stream-border);
     }
-    
+
     button.btn-danger {
       background: var(--terracotta-subtle);
       color: var(--terracotta);
       border: 1px solid var(--terracotta-border);
-      box-shadow: none;
     }
-    button.btn-danger:hover {
-      background: var(--terracotta);
-      color: #fff;
-      box-shadow: 0 4px 12px rgba(220, 38, 38, 0.32);
-    }
-    
+    button.btn-danger:hover { background: var(--terracotta); color: #FFFFFF; border-color: var(--terracotta); }
+
     button.btn-warning {
       background: var(--ochre-subtle);
       color: var(--ochre-light);
       border: 1px solid var(--ochre-border);
-      box-shadow: none;
     }
-    button.btn-warning:hover {
-      background: #D97706;
-      color: #FFFFFF;
-      box-shadow: 0 4px 12px rgba(217, 119, 6, 0.32);
-    }
-    
+    button.btn-warning:hover { background: var(--ochre); color: #FFFFFF; border-color: var(--ochre); }
+
     button.btn-success {
       background: var(--pine-subtle);
       color: var(--pine-light);
       border: 1px solid var(--pine-border);
-      box-shadow: none;
     }
-    button.btn-success:hover {
-      background: var(--pine);
-      color: #FFFFFF;
-    }
-    
-    button.btn-sm {
-      padding: 5px 11px;
-      font-size: 12px;
-      border-radius: 7px;
-    }
-    
-    /* SPECIMEN PILLS */
+    button.btn-success:hover { background: var(--pine); color: #FFFFFF; border-color: var(--pine); }
+
+    button.btn-sm { padding: 6px 11px; font-size: 12px; border-radius: 8px; }
+    .theme-toggle { padding: 6px 10px; }
+
+    /* PILLS */
     .pill-btn {
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      background: var(--bg-surface-elevated);
+      background: var(--bg-surface-alt);
       border: 1px solid var(--border-stone);
       color: var(--text-soft);
       padding: 4px 11px;
@@ -3188,143 +3509,146 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       font-size: 11.5px;
       font-weight: 500;
       cursor: pointer;
-      transition: all 0.15s ease;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
       user-select: none;
     }
     .pill-btn:hover {
-      background: rgba(2, 132, 199, 0.10);
-      border-color: rgba(2, 132, 199, 0.32);
+      background: var(--stream-subtle);
+      border-color: var(--stream-border);
       color: var(--sapphire-deep);
-      transform: translateY(-1px);
     }
-    
-    /* TABLES: Precision Geological Log */
+
+    /* TABLES */
     .table-container {
       width: 100%;
       overflow-x: auto;
-      border-radius: 10px;
+      border-radius: 12px;
       border: 1px solid var(--border-stone);
       background: var(--bg-surface);
     }
     table { width: 100%; border-collapse: collapse; text-align: left; }
     thead tr {
-      background: var(--bg-surface-elevated);
+      background: var(--bg-table-head);
       border-bottom: 1px solid var(--border-stone);
     }
     th {
-      padding: 12px 16px;
-      font-size: 11px;
-      font-weight: 600;
+      padding: 10px 11px;
+      font-size: 10.5px;
+      font-weight: 700;
       color: var(--text-muted);
       text-transform: uppercase;
-      letter-spacing: 0.7px;
+      letter-spacing: 0.5px;
+      white-space: nowrap;
     }
     tbody tr {
-      transition: background 0.15s ease;
+      transition: background-color 0.12s ease;
       border-bottom: 1px solid var(--border-stone-faint);
     }
     tbody tr:last-child { border-bottom: none; }
-    tbody tr:hover { background: rgba(2, 132, 199, 0.045); }
+    tbody tr:hover { background: var(--row-hover); }
     td {
-      padding: 13px 16px;
-      font-size: 13px;
+      padding: 10px 11px;
+      font-size: 12px;
       vertical-align: middle;
       color: var(--text-soft);
+      font-variant-numeric: tabular-nums;
     }
-    
-    /* BADGES */
-    .role-badge {
+    td .btn-sm {
+      padding: 4px 8px;
+      font-size: 11.5px;
+      border-radius: 7px;
+    }
+
+    button.btn.role-badge, .role-badge {
       display: inline-flex;
       align-items: center;
       gap: 5px;
       cursor: pointer;
-      transition: all 0.2s;
       background: var(--stream-subtle);
       color: var(--stream-light);
-      padding: 3px 10px;
-      border-radius: 6px;
-      font-size: 12px;
-      font-weight: 500;
+      padding: 3px 9px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      font-weight: 600;
       border: 1px solid var(--stream-border);
+      transition: border-color 0.15s ease, background-color 0.15s ease;
     }
-    .role-badge:hover {
-      background: rgba(2, 132, 199, 0.16);
-      border-color: #0EA5E9;
+    button.btn.role-badge:hover, .role-badge:hover {
+      background: var(--stream-subtle);
+      border-color: var(--sapphire-light);
+      color: var(--sapphire-deep);
     }
-    
-    /* MODALS: Basalt Monolith Dialogs */
+
+    /* MODALS & DIALOGS */
     .modal {
       display: none;
       position: fixed;
       inset: 0;
-      background: rgba(10, 58, 102, 0.32);
+      background: var(--backdrop-scrim);
       backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
       justify-content: center;
       align-items: center;
       z-index: 1000;
       padding: 20px;
     }
     .modal-content {
-      background: rgba(249, 252, 255, 0.96);
-      border: 1px solid var(--border-stone-hover);
-      padding: 26px;
+      background: var(--bg-surface-elevated);
+      color: var(--text-main);
+      border: 1px solid var(--border-stone);
+      padding: 24px;
       border-radius: 16px;
       max-width: 820px;
       width: 100%;
       max-height: 88vh;
       overflow-y: auto;
       box-shadow: var(--shadow-lg);
-      animation: modalFadeIn 0.2s ease-out;
+      animation: modalFadeIn 0.18s ease-out;
       position: relative;
     }
     dialog::backdrop {
-      background: rgba(10, 58, 102, 0.28);
+      background: var(--backdrop-scrim);
       backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
     }
     @keyframes modalFadeIn {
-      from { opacity: 0; transform: scale(0.98); }
-      to { opacity: 1; transform: scale(1); }
+      from { opacity: 0; transform: translateY(6px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
     }
-    
+
     .panel-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-      gap: 12px;
-      margin: 16px 0;
+      grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+      gap: 10px;
+      margin: 14px 0;
     }
     .panel-card {
-      background: var(--bg-surface-elevated);
+      background: var(--bg-surface-alt);
       border: 1px solid var(--border-stone);
       border-radius: 10px;
-      padding: 12px 14px;
+      padding: 12px 13px;
       display: flex;
       align-items: flex-start;
       gap: 10px;
       cursor: pointer;
-      transition: all 0.2s ease;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
       user-select: none;
     }
-    .panel-card:hover {
-      border-color: var(--sapphire);
-      background: rgba(2, 132, 199, 0.06);
-    }
-    .panel-card.active-restricted {
-      background: var(--terracotta-subtle);
-      border-color: var(--terracotta-border);
-    }
+    .panel-card:hover { border-color: var(--sapphire-light); background: var(--surface-hover); }
+    .panel-card.active-restricted { background: var(--terracotta-subtle); border-color: var(--terracotta-border); }
     .panel-card input[type="checkbox"] {
-      margin-top: 3px;
+      margin-top: 2px;
       cursor: pointer;
       accent-color: var(--terracotta);
       width: 16px;
       height: 16px;
     }
-    .panel-title { font-size: 13px; font-weight: 600; color: var(--text-main); display: flex; align-items: center; gap: 6px; }
-    .panel-desc { font-size: 11.5px; color: var(--text-muted); margin-top: 4px; line-height: 1.35; }
-    
+    .panel-title { font-size: 12.5px; font-weight: 600; color: var(--text-main); display: flex; align-items: center; gap: 6px; }
+    .panel-desc { font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.35; }
+
     pre {
-      background: rgba(2, 132, 199, 0.06);
-      padding: 16px;
+      background: var(--bg-input);
+      padding: 14px;
       border: 1px solid var(--border-stone);
       border-radius: 10px;
       color: var(--text-soft);
@@ -3332,15 +3656,94 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       line-height: 1.55;
       overflow-x: auto;
       white-space: pre-wrap;
-      max-height: 440px;
+      max-height: 460px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
-    
-    /* TOAST: Natural Stone Notification */
+
+    .admin-dialog {
+      margin: auto;
+      padding: 24px;
+      width: min(92vw, 660px);
+      max-height: 88vh;
+      overflow: auto;
+      color: var(--text-main);
+      background: var(--bg-surface-elevated);
+      border: 1px solid var(--border-stone);
+      border-radius: 16px;
+      box-shadow: var(--shadow-lg);
+    }
+    .admin-dialog::backdrop { background: var(--backdrop-scrim); }
+    .admin-dialog h2 { font-size: 19px; margin-bottom: 6px; letter-spacing: -0.2px; }
+    .admin-dialog form { display: grid; gap: 13px; }
+
+    #releaseFields { border: 0; padding: 0; margin: 0; display: grid; gap: 14px; min-width: 0; }
+    .release-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 12px; }
+    .release-grid input, .release-grid select {
+      width: 100%;
+      min-height: 38px;
+      border: 1px solid var(--border-stone-hover);
+      border-radius: 8px;
+      padding: 7px 10px;
+      background: var(--bg-input);
+      color: var(--text-main);
+      font: inherit;
+    }
+    .release-preview {
+      background: var(--stream-subtle);
+      border: 1px solid var(--stream-border);
+      color: var(--text-main);
+      padding: 14px;
+      border-radius: 11px;
+      line-height: 1.5;
+    }
+    .release-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    #releaseSave { margin-left: auto; background: var(--sapphire); color: #FFFFFF; }
+    #releaseSave:disabled { background: var(--bg-rail); color: var(--text-muted); cursor: not-allowed; opacity: 0.7; }
+    #releaseDelete { color: var(--terracotta); }
+    #releaseDialog .btn { font-size: 12.5px; padding: 7px 12px; }
+    #releasePreview { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; font-size: 13px; }
+    #releasePreview span {
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-stone);
+      padding: 8px 10px;
+      border-radius: 8px;
+      overflow-wrap: anywhere;
+    }
+    #releasePreview [data-state="public"] b { color: var(--pine-light); }
+    #releasePreview [data-state="closed"] b { color: var(--terracotta); }
+    #releasePreview:not(:has(span)) { display: block; }
+    #releaseDialog [hidden], #releaseError:empty, #releaseList:empty { display: none; }
+    #releaseList { display: grid; gap: 6px; }
+    #releaseList button {
+      text-align: left;
+      background: var(--bg-surface-alt);
+      color: var(--text-main);
+      padding: 10px 12px;
+      border: 1px solid var(--border-stone);
+      border-radius: 8px;
+      cursor: pointer;
+      line-height: 1.5;
+      transition: border-color 0.14s ease, background-color 0.14s ease;
+    }
+    #releaseList button:hover { border-color: var(--sapphire-light); background: var(--surface-hover); }
+    #releaseStatus { font-size: 12.5px; color: var(--pine-light); }
+
+    .selection-list { max-height: 270px; overflow: auto; border: 1px solid var(--border-stone); border-radius: 10px; background: var(--bg-surface); }
+    .selection-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--border-stone-faint); font-size: 12.5px; }
+    .selection-row:last-child { border-bottom: 0; }
+    .selection-row input { width: auto; margin-right: 7px; }
+    .selection-row small { color: var(--text-muted); white-space: nowrap; }
+    .filter-error { min-height: 1em; color: var(--terracotta); font-size: 12.5px; }
+    .announcement-preview { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow: auto; }
+    .activity-summary { margin: 8px 0 14px; display: flex; flex-wrap: wrap; gap: 8px; }
+
+    /* TOAST */
     #toastContainer {
       position: fixed;
-      bottom: 24px;
-      right: 24px;
+      bottom: 20px;
+      right: 20px;
       z-index: 9999;
       display: flex;
       flex-direction: column;
@@ -3350,96 +3753,34 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       background: var(--bg-surface-elevated);
       color: var(--text-main);
       border: 1px solid var(--border-stone-hover);
-      padding: 12px 18px;
-      border-radius: 10px;
-      font-size: 13px;
+      padding: 11px 16px;
+      border-radius: 11px;
+      font-size: 12.5px;
+      font-weight: 500;
       box-shadow: var(--shadow-lg);
       display: flex;
       align-items: center;
-      gap: 10px;
-      animation: toastIn 0.25s ease forwards;
+      gap: 9px;
+      animation: toastIn 0.2s ease forwards;
     }
-    @keyframes toastIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
-    :root {
-      --bg-deep: #f2f5f8;
-      --bg-surface-card: #ffffff;
-      --bg-surface-elevated: #ffffff;
-      --border-stone: #dce5ed;
-      --border-stone-hover: #a8bfd3;
-      --text-main: #172b42;
-      --text-muted: #506780;
-      --shadow-sm: 0 1px 2px rgba(22, 50, 81, .06);
-      --shadow-md: 0 4px 18px rgba(22, 50, 81, .07);
+    @keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
+      outline: 2px solid var(--sapphire-light);
+      outline-offset: 2px;
     }
-    body { background-image: linear-gradient(140deg, #f8fbfc, #edf3f8); }
-    #topoCanvas { opacity: .23; }
-    header, .card, .stat-card { backdrop-filter: none; }
-    header { padding: 18px 22px; margin-bottom: 16px; }
-    header h1 { font-size: 22px; }
-    header::before { display: none; }
-    .brand-icon { background: #eef4f9; box-shadow: none; }
-    .btn, .btn:hover { background: #1c537b; box-shadow: none; }
-    .btn-secondary, .btn-secondary:hover { background: #edf3f8; color: var(--text-main); }
-    .btn-danger, .btn-danger:hover { background: #fff1ef; color: #922c29; }
-    .btn-warning, .btn-warning:hover { background: #fff3e3; color: #82500d; }
-    .btn-success, .btn-success:hover { background: #eaf6f1; color: #145d49; }
-    .tabs { gap: 5px; padding: 5px; background: #e8f0f6; border: 1px solid var(--border-stone); border-radius: 12px; margin-bottom: 18px; }
-    .tab-btn { border-color: transparent; background: transparent; color: #405a73; }
-    .tab-btn.active { background: #fff; color: #174d74; border-color: var(--border-stone); box-shadow: var(--shadow-sm); }
-    .stat-card { min-height: 104px; }
-    .card { padding: 18px 20px; box-shadow: var(--shadow-sm); }
-    .card-subtitle { max-width: 78ch; line-height: 1.5; }
-    .toolbar-row, .password-field, .form-actions { display: flex; align-items: center; gap: 8px; }
-    .toolbar-row { flex-wrap: wrap; }
-    .password-field { flex: 1 1 220px; }
-    .password-field input { flex: 1; min-width: 0; }
-    .form-actions { flex-wrap: wrap; justify-content: flex-end; }
-    .form-label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--text-soft); }
-    .admin-dialog { margin: auto; padding: 22px; width: min(92vw, 650px); max-height: 88vh; overflow: auto; color: var(--text-main); background: #fff; border: 1px solid var(--border-stone); border-radius: 16px; box-shadow: var(--shadow-lg); }
-    #releaseFields { border:0; padding:0; margin:0; display:grid; gap:14px; min-width:0; }
-    .release-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); gap:12px; }
-    .release-grid input,.release-grid select { width:100%; min-height:38px; border:1px solid #94a3b8; border-radius:7px; padding:7px; background:white; color:#183449; font:inherit; }
-    .release-preview { background:#edf6fb; color:#143a54; padding:14px; border-radius:9px; line-height:1.55; }
-    .release-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; }
-    #releaseSave { margin-left:auto; background:#075985; color:#fff; box-shadow:none; }
-    #releaseSave:disabled { background:#e2e8f0; color:#475569; cursor:not-allowed; }
-    #releaseDelete { color:#9f2424; }
-    #releaseDialog .btn { font-size:13px; padding:7px 12px; }
-    #releasePreview { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:6px 0; font-size:14px; }
-    #releasePreview span { display:flex; flex-direction:column; background:white; border:1px solid #c5dbe6; padding:6px 10px; border-radius:6px; overflow-wrap:anywhere; }
-    #releasePreview [data-state="public"] b { color:#176142; }
-    #releasePreview [data-state="closed"] b { color:#9f2424; }
-    #releasePreview:not(:has(span)) { display:block; }
-    #releaseDialog [hidden],#releaseError:empty,#releaseList:empty { display:none; }
-    #releaseList { display:grid; gap:6px; }
-    #releaseList button { text-align:left; background:#f8fafc; color:#183449; padding:10px; border:1px solid #cbd5e1; border-radius:7px; cursor:pointer; line-height:1.5; }
-    #releaseStatus { font-size:13px; color:#17543d; }
-    #releaseDialog :focus-visible { outline:3px solid #155e83; outline-offset:2px; }
-    .admin-dialog::backdrop { background: rgba(19, 35, 54, .48); }
-    .admin-dialog h2 { font-size: 20px; margin-bottom: 7px; }
-    .admin-dialog form { display: grid; gap: 13px; }
-    .form-help { font-size: 13px; line-height: 1.55; color: var(--text-muted); }
-    .selection-list { max-height: 270px; overflow: auto; border: 1px solid var(--border-stone); border-radius: 9px; }
-    .selection-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--border-stone); font-size: 13px; }
-    .selection-row:last-child { border-bottom: 0; }
-    .selection-row input { width: auto; margin-right: 7px; }
-    .selection-row small { color: var(--text-muted); white-space: nowrap; }
-    .filter-error { min-height: 1em; color: var(--terracotta-dark); font-size: 13px; }
-    .announcement-preview { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow: auto; }
-    .activity-summary { margin: 8px 0 14px; display: flex; flex-wrap: wrap; gap: 8px; }
-    .metrics-disclosure { margin-bottom: 16px; }
-    .metrics-disclosure summary { cursor: pointer; color: var(--text-soft); padding: 8px 4px; font-size: 13px; }
-    .metrics-disclosure[open] summary { margin-bottom: 10px; }
-    table td { font-variant-numeric: tabular-nums; }
-    button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid #1674ac; outline-offset: 2px; }
-    @media (max-width: 640px) {
+
+    @media (max-width: 720px) {
       body { padding: 10px 10px 28px; }
-      header { flex-wrap: wrap; gap: 12px; padding: 12px; }
-      .card { padding: 14px 12px; }
-      .auth-actions { flex-wrap: wrap; }
+      header { flex-wrap: wrap; padding: 12px 14px; }
+      .card { padding: 15px 14px; }
+      .auth-actions { width: 100%; justify-content: flex-start; }
+      #releasePreview { grid-template-columns: 1fr; }
+      .search-input-wrap { min-width: 100%; }
     }
     @media (prefers-reduced-motion: reduce) {
-      .pulse-dot { animation: none; }
+      .pulse-dot, .toast, .modal-content { animation: none; }
+      body, .stat-card, .tab-btn, button.btn { transition: none; }
     }
   </style>
 </head>
@@ -3469,12 +3810,14 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
         <div>
           <h1>Fissionfield Telemetry</h1>
-          <div style="margin-top: 4px; display: flex; align-items: center; gap: 8px;">
-            <span class="badge" style="background: rgba(2, 132, 199, 0.10); color: #0369A1; border: 1px solid rgba(2, 132, 199, 0.30);">Sunucu: __CURRENT_SERVER_VERSION__</span>
+          <div class="brand-meta">
+            <span class="badge">Sunucu: __CURRENT_SERVER_VERSION__</span>
+            <span class="status-pill"><span class="pulse-dot" aria-hidden="true"></span>Canlı kontrol konsolu</span>
           </div>
         </div>
       </div>
       <div class="auth-actions">
+        <button class="btn btn-secondary btn-sm theme-toggle" id="themeToggleBtn" type="button" onclick="toggleTheme()" aria-label="Temayı değiştir" title="Açık / koyu tema">Koyu Tema</button>
         <button class="btn btn-secondary btn-sm" onclick="loadAll()" title="Tüm verileri anlık yenile">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
           Yenile
@@ -3512,7 +3855,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     </div>
 
     <!-- METRICS OVERVIEW -->
-    <details id="overviewMetrics" class="metrics-disclosure">
+    <details id="overviewMetrics" class="metrics-disclosure" open>
       <summary>Sunucu özeti ve istemci sürümleri</summary>
     <div class="stats-grid">
       <div class="stat-card card-pine">
@@ -3579,7 +3922,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
         <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
           <span class="badge" id="licenseStatusBadge" title="Sunucu lisans imzalama ve cihaz politikası durumu">Lisans: kontrol ediliyor…</span>
-          <span class="badge" id="versionSummaryBadge" style="background: rgba(2, 132, 199, 0.10); color: #0369A1; border: 1px solid rgba(2, 132, 199, 0.30);">-</span>
+          <span class="badge" id="versionSummaryBadge">-</span>
         </div>
       </div>
       <div id="versionBars" style="display: flex; flex-direction: column; gap: 8px; margin-top: 14px;"></div>
@@ -3692,12 +4035,12 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           <span class="badge" id="licenseSigningBadge">Lisans imzalama: kontrol ediliyor…</span>
         </div>
         <div id="policyGrid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px;">
-          <div style="background: var(--surface-hover); border: 1px solid var(--border-stone); border-radius: 9px; padding: 10px 12px;"><strong>Varsayılan cihaz sınırı</strong><br><span style="font-size: 18px; font-weight: 700; color: var(--sapphire-deep);" id="policyDeviceLimit">2</span> <span style="font-size: 11px; color: var(--text-muted);">kayıtlı cihaz / yeni hesap</span></div>
-          <div style="background: var(--surface-hover); border: 1px solid var(--border-stone); border-radius: 9px; padding: 10px 12px;"><strong>Lisans geçerliliği</strong><br><span style="font-size: 18px; font-weight: 700; color: var(--sapphire-deep);" id="policyLicenseDays">30</span> <span style="font-size: 11px; color: var(--text-muted);">gün, otomatik yenilenir</span></div>
-          <div style="background: var(--surface-hover); border: 1px solid var(--border-stone); border-radius: 9px; padding: 10px 12px;"><strong>Nabız aralığı</strong><br><span style="font-size: 18px; font-weight: 700; color: var(--sapphire-deep);" id="policyHeartbeatHours">6</span> <span style="font-size: 11px; color: var(--text-muted);">saat</span></div>
-          <div style="background: var(--surface-hover); border: 1px solid var(--border-stone); border-radius: 9px; padding: 10px 12px;"><strong>Çevrimdışı kullanım</strong><br><span style="font-size: 18px; font-weight: 700; color: var(--sapphire-deep);">Lisans bitişine kadar</span><br><span style="font-size: 11px; color: var(--text-muted);">çevrimiçi nabızda otomatik yenilenir</span></div>
-          <div style="background: var(--surface-hover); border: 1px solid var(--border-stone); border-radius: 9px; padding: 10px 12px;"><strong>Oturum üst sınırı</strong><br><span style="font-size: 18px; font-weight: 700; color: var(--sapphire-deep);" id="policySessionDays">90</span> <span style="font-size: 11px; color: var(--text-muted);">gün</span></div>
-          <div style="background: var(--surface-hover); border: 1px solid var(--border-stone); border-radius: 9px; padding: 10px 12px;"><strong>Katı cihaz doğrulama</strong><br><span style="font-size: 18px; font-weight: 700; color: var(--sapphire-deep);" id="policyRequireBinding">-</span><br><span style="font-size: 11px; color: var(--text-muted);">parmak izsiz giriş reddi</span></div>
+          <div class="policy-item"><strong>Varsayılan cihaz sınırı</strong><span class="policy-value" id="policyDeviceLimit">2</span><span class="policy-note">kayıtlı cihaz / yeni hesap</span></div>
+          <div class="policy-item"><strong>Lisans geçerliliği</strong><span class="policy-value" id="policyLicenseDays">30</span><span class="policy-note">gün, otomatik yenilenir</span></div>
+          <div class="policy-item"><strong>Nabız aralığı</strong><span class="policy-value" id="policyHeartbeatHours">6</span><span class="policy-note">saat</span></div>
+          <div class="policy-item"><strong>Çevrimdışı kullanım</strong><span class="policy-value" style="font-size: 15px;">Lisans bitişine kadar</span><span class="policy-note">çevrimiçi nabızda otomatik yenilenir</span></div>
+          <div class="policy-item"><strong>Oturum üst sınırı</strong><span class="policy-value" id="policySessionDays">90</span><span class="policy-note">gün</span></div>
+          <div class="policy-item"><strong>Katı cihaz doğrulama</strong><span class="policy-value" id="policyRequireBinding">-</span><span class="policy-note">parmak izsiz giriş reddi</span></div>
         </div>
       </div>
     </div>
@@ -3718,14 +4061,14 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <svg class="search-icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
               <input type="text" class="search-input" id="searchErrors" placeholder="Hata türü, dosya veya kullanıcı ara..." oninput="filterErrors()">
             </div>
-            <div style="display: flex; gap: 4px; background: var(--bg-surface); padding: 2px; border-radius: 6px; border: 1px solid var(--border-stone);">
-              <button id="btnStatusOpen" class="btn btn-secondary active" style="font-size: 11px; padding: 4px 10px; border: none;" onclick="toggleStatusFilter('open')">Açık Hatalar</button>
-              <button id="btnStatusResolved" class="btn btn-secondary" style="font-size: 11px; padding: 4px 10px; border: none;" onclick="toggleStatusFilter('resolved')">Çözülenler</button>
-              <button id="btnStatusAll" class="btn btn-secondary" style="font-size: 11px; padding: 4px 10px; border: none;" onclick="toggleStatusFilter('all')">Tümü</button>
+            <div class="segmented-group">
+              <button id="btnStatusOpen" class="btn btn-secondary active" onclick="toggleStatusFilter('open')">Açık Hatalar</button>
+              <button id="btnStatusResolved" class="btn btn-secondary" onclick="toggleStatusFilter('resolved')">Çözülenler</button>
+              <button id="btnStatusAll" class="btn btn-secondary" onclick="toggleStatusFilter('all')">Tümü</button>
             </div>
-            <div style="display: flex; gap: 4px; background: var(--bg-surface); padding: 2px; border-radius: 6px; border: 1px solid var(--border-stone);">
-              <button id="btnErrorsUnique" class="btn btn-secondary active" style="font-size: 11px; padding: 4px 10px; border: none;" onclick="toggleErrorsView(true)">Benzersiz Hatalar</button>
-              <button id="btnErrorsAll" class="btn btn-secondary" style="font-size: 11px; padding: 4px 10px; border: none;" onclick="toggleErrorsView(false)">Tüm Kayıtlar</button>
+            <div class="segmented-group">
+              <button id="btnErrorsUnique" class="btn btn-secondary active" onclick="toggleErrorsView(true)">Benzersiz Hatalar</button>
+              <button id="btnErrorsAll" class="btn btn-secondary" onclick="toggleErrorsView(false)">Tüm Kayıtlar</button>
             </div>
             <button class="btn btn-secondary btn-sm" onclick="exportErrors('csv')" title="Görünen hata listesini CSV olarak indir">CSV</button>
             <button class="btn btn-secondary btn-sm" onclick="exportErrors('json')" title="Görünen hata listesini JSON olarak indir">JSON</button>
@@ -3931,7 +4274,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         <button class="btn btn-sm btn-danger" onclick="closeRestrictionsModal()">Kapat</button>
       </div>
 
-      <div style="background: var(--ochre-subtle); border: 1px solid var(--ochre-border); border-radius: 10px; padding: 12px 16px; margin: 14px 0; font-size: 13px; color: #92400E; line-height: 1.45;">
+      <div style="background: var(--ochre-subtle); border: 1px solid var(--ochre-border); border-radius: 10px; padding: 12px 16px; margin: 14px 0; font-size: 13px; color: var(--ochre-light); line-height: 1.45;">
         Hesap kısıtları sonraki çevrimiçi doğrulamada uygulanır. Sürüm kuralı paneli herkese açıyorsa veya kapatıyorsa o kural önceliklidir.
       </div>
 
@@ -4217,7 +4560,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const form = document.createElement('form');
       const title = document.createElement('h2');
       title.textContent = 'Fissionfield Yönetici Girişi';
-      title.style.cssText = 'font-size:18px;margin-bottom:16px;color:#0A3A66;text-align:center;font-weight:600;letter-spacing:-0.2px;';
+      title.style.cssText = 'font-size:18px;margin-bottom:16px;color:var(--text-main);text-align:center;font-weight:700;letter-spacing:-0.2px;';
       const username = document.createElement('input');
       username.placeholder = 'Kullanıcı adı'; username.autocomplete = 'username'; username.required = true;
       username.style.cssText = 'width:100%;margin-bottom:12px;display:block;';
@@ -4361,8 +4704,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           badge.textContent = signing
             ? ('Lisans imzalama: AKTİF · ' + (data.license_ttl_days || 30) + ' gün')
             : 'Lisans imzalama: KAPALI (sunucu anahtarı yok)';
-          badge.style.background = signing ? 'rgba(5, 150, 105, 0.10)' : 'rgba(217, 119, 6, 0.12)';
-          badge.style.color = signing ? 'var(--pine-light)' : '#92400E';
+          badge.style.background = signing ? 'var(--pine-subtle)' : 'var(--ochre-subtle)';
+          badge.style.color = signing ? 'var(--pine-light)' : 'var(--ochre-light)';
           badge.style.borderColor = signing ? 'var(--pine-border)' : 'var(--ochre-border)';
           badge.title = signing
             ? ('Anahtar: ' + (data.license_key_id || '-') + ' · Parmak izi: ' + (data.license_public_key_fingerprint || '-'))
@@ -4374,7 +4717,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             ? ('İmzalama aktif · anahtar ' + (data.license_key_id || '-'))
             : 'İmzalama kapalı · sunucu özel anahtarı yok';
           signingBadge.style.background = signing ? 'var(--pine-subtle)' : 'var(--ochre-subtle)';
-          signingBadge.style.color = signing ? 'var(--pine-light)' : '#92400E';
+          signingBadge.style.color = signing ? 'var(--pine-light)' : 'var(--ochre-light)';
           signingBadge.style.borderColor = signing ? 'var(--pine-border)' : 'var(--ochre-border)';
         }
         const deviceLimit = document.getElementById('policyDeviceLimit');
@@ -4482,13 +4825,13 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           const isLatest = latestDesktopVersion === u.client_version;
           const isDesktop = desktopVersionPattern.test(u.client_version);
           if (isLatest) {
-            verBadge.style.backgroundColor = 'rgba(2, 132, 199, 0.10)';
-            verBadge.style.color = '#0369A1';
-            verBadge.style.border = '1px solid rgba(2, 132, 199, 0.30)';
+            verBadge.style.backgroundColor = 'var(--stream-subtle)';
+            verBadge.style.color = 'var(--stream-light)';
+            verBadge.style.border = '1px solid var(--stream-border)';
           } else if (latestDesktopVersion && isDesktop) {
-            verBadge.style.backgroundColor = 'rgba(217, 119, 6, 0.12)';
-            verBadge.style.color = '#B45309';
-            verBadge.style.border = '1px solid rgba(217, 119, 6, 0.34)';
+            verBadge.style.backgroundColor = 'var(--ochre-subtle)';
+            verBadge.style.color = 'var(--ochre-light)';
+            verBadge.style.border = '1px solid var(--ochre-border)';
           }
         } else {
           verBadge.textContent = 'Bilinmiyor';
@@ -4504,11 +4847,11 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         deviceBadge.textContent = `${deviceCount}/${deviceLimit} cihaz`;
         deviceBadge.style.cssText = 'display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:600;margin-right:5px;';
         if (deviceCount >= deviceLimit) {
-          deviceBadge.style.background = 'rgba(217, 119, 6, 0.12)';
-          deviceBadge.style.color = '#B45309';
-          deviceBadge.style.border = '1px solid rgba(217, 119, 6, 0.34)';
+          deviceBadge.style.background = 'var(--ochre-subtle)';
+          deviceBadge.style.color = 'var(--ochre-light)';
+          deviceBadge.style.border = '1px solid var(--ochre-border)';
         } else {
-          deviceBadge.style.background = 'rgba(5, 150, 105, 0.10)';
+          deviceBadge.style.background = 'var(--pine-subtle)';
           deviceBadge.style.color = 'var(--pine-light)';
           deviceBadge.style.border = '1px solid var(--pine-border)';
         }
@@ -4780,19 +5123,40 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const activeRestricted = (user && Array.isArray(user.restricted_panels)) ? user.restricted_panels : [];
 
       const grid = document.getElementById('panelGridContainer');
-      grid.innerHTML = '';
+      grid.textContent = '';
 
       AVAILABLE_PANELS.forEach(p => {
         const isChecked = activeRestricted.includes(p.id);
         const card = document.createElement('label');
         card.className = 'panel-card' + (isChecked ? ' active-restricted' : '');
-        card.innerHTML = `
-          <input type="checkbox" value="${p.id}" ${isChecked ? 'checked' : ''} onchange="onPanelCheckboxChange(this)">
-          <div class="panel-info">
-            <div class="panel-title"><span>${p.icon}</span> <span>${p.name}</span></div>
-            <div class="panel-desc">${p.desc}</div>
-          </div>
-        `;
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = p.id;
+        cb.checked = isChecked;
+        cb.addEventListener('change', function () { onPanelCheckboxChange(cb); });
+
+        const info = document.createElement('div');
+        info.className = 'panel-info';
+
+        const titleDiv = document.createElement('div');
+        titleDiv.className = 'panel-title';
+        const iconSpan = document.createElement('span');
+        iconSpan.textContent = p.icon;
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = p.name;
+        titleDiv.appendChild(iconSpan);
+        titleDiv.appendChild(document.createTextNode(' '));
+        titleDiv.appendChild(nameSpan);
+
+        const descDiv = document.createElement('div');
+        descDiv.className = 'panel-desc';
+        descDiv.textContent = p.desc;
+
+        info.appendChild(titleDiv);
+        info.appendChild(descDiv);
+        card.appendChild(cb);
+        card.appendChild(info);
         grid.appendChild(card);
       });
 
@@ -4857,7 +5221,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const form = document.createElement('form');
       const title = document.createElement('h3');
       title.textContent = username + ' · Şifreyi sıfırla';
-      title.style.cssText = 'font-size:16px;margin-bottom:12px;color:#0A3A66;text-align:center;font-weight:600;';
+      title.style.cssText = 'font-size:16px;margin-bottom:12px;color:var(--text-main);text-align:center;font-weight:700;';
       const desc = document.createElement('p');
       desc.textContent = 'Yeni şifre en az 12 karakter olmalı. Sıfırlama mevcut çevrimiçi oturumları kapatır ve kullanıcı yeniden giriş yapar.';
       desc.style.cssText = 'font-size:12px;color:var(--text-muted);margin-bottom:12px;text-align:center;';
@@ -5022,9 +5386,9 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           statusBadge.style.border = '1px solid var(--pine-border)';
           statusBadge.textContent = '✓ Çözüldü';
         } else {
-          statusBadge.style.backgroundColor = 'rgba(220, 38, 38, 0.10)';
-          statusBadge.style.color = '#B91C1C';
-          statusBadge.style.border = '1px solid rgba(220, 38, 38, 0.30)';
+          statusBadge.style.backgroundColor = 'var(--terracotta-subtle)';
+          statusBadge.style.color = 'var(--terracotta)';
+          statusBadge.style.border = '1px solid var(--terracotta-border)';
           statusBadge.textContent = '● Açık';
         }
         statusCell.appendChild(statusBadge);
@@ -5503,14 +5867,14 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           stBadge.textContent = 'Planlandı';
           stBadge.style.color = 'var(--ochre-light)';
         } else if (a.is_active) {
-          stBadge.style.backgroundColor = 'rgba(2, 132, 199, 0.10)';
-          stBadge.style.color = '#0369A1';
-          stBadge.style.border = '1px solid rgba(2, 132, 199, 0.30)';
+          stBadge.style.backgroundColor = 'var(--stream-subtle)';
+          stBadge.style.color = 'var(--stream-light)';
+          stBadge.style.border = '1px solid var(--stream-border)';
           stBadge.textContent = '● Yayında';
         } else {
-          stBadge.style.backgroundColor = 'rgba(220, 38, 38, 0.10)';
-          stBadge.style.color = '#B91C1C';
-          stBadge.style.border = '1px solid rgba(220, 38, 38, 0.30)';
+          stBadge.style.backgroundColor = 'var(--terracotta-subtle)';
+          stBadge.style.color = 'var(--terracotta)';
+          stBadge.style.border = '1px solid var(--terracotta-border)';
           stBadge.textContent = 'Yayından Kaldırıldı';
         }
         stCell.appendChild(stBadge);
@@ -5996,7 +6360,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           textCell(tr, msg.length > 48 ? (msg.substring(0, 48) + '...') : msg);
           textCell(tr, (e.occurrence_count || 1) + 'x');
           const stCell = textCell(tr, e.status === 'resolved' ? 'Çözüldü' : 'Açık');
-          stCell.style.color = e.status === 'resolved' ? 'var(--pine-light)' : '#B91C1C';
+          stCell.style.color = e.status === 'resolved' ? 'var(--pine-light)' : 'var(--terracotta)';
           stCell.style.fontWeight = '600';
           errBody.appendChild(tr);
         });
@@ -6056,12 +6420,17 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         const t2 = t * 0.00007;
         const t3 = t * 0.00012;
 
-        // Hypsometric azure spectrum (splash identity): deep sapphire index
-        // contours on even levels, cyan intermediate contours on odd levels.
-        const levelStyles = [
-          { color: 'rgba(2, 132, 199, 0.20)', index: true },
-          { color: 'rgba(6, 182, 212, 0.14)', index: false },
-          { color: 'rgba(14, 165, 233, 0.18)', index: true },
+        const isDark = (typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset.theme === 'dark');
+        // Hypsometric azure spectrum (non-intersecting contours, theme-aware)
+        const levelStyles = isDark ? [
+          { color: 'rgba(56, 189, 248, 0.22)', index: true },
+          { color: 'rgba(14, 165, 233, 0.14)', index: false },
+          { color: 'rgba(125, 211, 252, 0.18)', index: true },
+          { color: 'rgba(56, 189, 248, 0.11)', index: false },
+        ] : [
+          { color: 'rgba(11, 99, 166, 0.20)', index: true },
+          { color: 'rgba(2, 132, 199, 0.13)', index: false },
+          { color: 'rgba(14, 165, 233, 0.17)', index: true },
           { color: 'rgba(56, 189, 248, 0.12)', index: false },
         ];
 
@@ -6132,6 +6501,38 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       if (typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(renderFrame);
       }
+    }
+
+    function applyTheme(theme) {
+      const next = theme === 'dark' ? 'dark' : 'light';
+      if (typeof document !== 'undefined' && document.documentElement) {
+        document.documentElement.dataset.theme = next;
+      }
+      const btn = (typeof document !== 'undefined') ? document.getElementById('themeToggleBtn') : null;
+      if (btn) {
+        btn.textContent = next === 'dark' ? 'Açık Tema' : 'Koyu Tema';
+        if (typeof btn.setAttribute === 'function') {
+          btn.setAttribute('aria-pressed', next === 'dark' ? 'true' : 'false');
+        }
+      }
+    }
+
+    function toggleTheme() {
+      const current = (typeof document !== 'undefined' && document.documentElement)
+        ? document.documentElement.dataset.theme
+        : 'light';
+      const next = current === 'dark' ? 'light' : 'dark';
+      applyTheme(next);
+      try {
+        appStorage.setItem('serpent_admin_theme', next);
+      } catch (_err) {}
+    }
+
+    try {
+      const savedTheme = appStorage.getItem('serpent_admin_theme');
+      applyTheme(savedTheme === 'dark' ? 'dark' : 'light');
+    } catch (_err) {
+      applyTheme('light');
     }
 
     initTopoAnimation();

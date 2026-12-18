@@ -99,24 +99,31 @@ def change_rule(conn, body, author):
         raise ValueError("Kuralı yeniden yükleyin.")
     if body.get("action") == "remove":
         result = conn.execute("DELETE FROM panel_releases WHERE panel=? AND revision=?", (panel, revision))
+        changed = result.rowcount == 1
     elif body.get("action") == "save":
         before, after = body.get("before_mode"), body.get("after_mode")
         version = validate_rule(panel, body.get("threshold"), before, after)
-        values = ("v" + ".".join(map(str, version)), before, after, secrets.token_hex(16), author, panel)
+        new_revision = secrets.token_hex(16)
+        values = ("v" + ".".join(map(str, version)), before, after, new_revision, author, panel)
         if revision:
             result = conn.execute(
                 "UPDATE panel_releases SET threshold=?, before_mode=?, after_mode=?, revision=?, updated_by=? "
                 "WHERE panel=? AND revision=?",
                 (*values, revision),
             )
+            changed = result.rowcount == 1
         else:
-            result = conn.execute(
+            conn.execute(
                 "INSERT INTO panel_releases (threshold,before_mode,after_mode,revision,updated_by,panel) "
                 "VALUES (?,?,?,?,?,?) ON CONFLICT(panel) DO NOTHING",
                 values,
             )
+            # CPython sqlite3 returns rowcount == -1 for INSERT under tr_TR.UTF-8 locale.
+            # Comparing the freshly minted revision works across all locales, SQLite versions and PostgreSQL.
+            row = conn.execute("SELECT revision FROM panel_releases WHERE panel=?", (panel,)).fetchone()
+            changed = row is not None and row["revision"] == new_revision
     else:
         raise ValueError("Geçersiz kural işlemi.")
-    if result.rowcount != 1:
+    if not changed:
         raise RuleConflict("Kural başka bir oturumda değişti. Pencereyi yeniden açın.")
     return list_rules(conn)

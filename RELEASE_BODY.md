@@ -1,8 +1,10 @@
-# Fissionfield v2.4.90.105
+# Fissionfield v2.4.91.106
 
-- Kor halkaları kaydırıcıyla önizlenebilir. Panel başlıkları çerçevelerden ayrıldı.
-- Hazır katsayılar ve Serpent kartları arasında geçişte seçim anahtarı sabit kalır. Kurulum düğmelerinin kontrastı iyileştirildi.
-- Control study / PID penceresinin açılışı düzeltildi. Bankalar görünümünde üst ve alt katmanlar ayrı incelenebilir.
+- Core ve Assembly Canvas yakınlaştırma çizimleri ortak LOD önbelleği ve `QPixmap` damga çizimiyle hızlandırıldı. Çoklu pin vurgusu (`CorePinHighlightOverlay`) büyük korlarda akıcı çalışır.
+- Açılır menü (`QMenu`) köşelerindeki arka plan taşması saydam yüzeyle (`border-radius: 8px`) giderildi. Sağ tık menüleri sadeleştirildi ve yinelenen demet başlığı düzeltildi.
+- Analiz Çıktıları lineer/log eksen geçişi hızlandırıldı. Dairesel demet önizlemesi anahtar düğmeli görünüme taşındı.
+- Telemetri yönetim konsolu açık ve koyu tema destekli yeni arayüzle yenilendi. Sunucu güvenlik sıkılaştırması, istemci hız sınırı, CSP ve Türkçe yerel ayar (`tr_TR.UTF-8`) düzeltmeleri eklendi.
+- Çakışan `CodeEditor.keyPressEvent` tanımı birleştirildi ve kullanılmayan eski yedek dosyalarla ölü kod yolları temizlendi.
 
 ## Giriş yapmadan güncelleme
 
@@ -12,7 +14,7 @@ WSL veya Linux terminalinde, açık çalışmalarınızı kaydedip Fissionfield'
 (
   u=$(mktemp) || exit 1
   trap 'rm -f "$u"' EXIT
-  curl -fsSL https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.90.105/tools/fissionfield-update.py -o "$u" &&
+  curl -fsSL https://raw.githubusercontent.com/bkbariskucuk/fissionfield/v2.4.91.106/tools/fissionfield-update.py -o "$u" &&
   echo "00da0bdb1798ac8574ae9788176371102640edce9471d5b256e9103cfbb167dd  $u" | sha256sum -c - &&
   python3 -I "$u"
 )
