@@ -1,10 +1,12 @@
 # Fissionfield v2.4.91.106
 
 - Core ve Assembly Canvas yakınlaştırma çizimleri ortak LOD önbelleği ve `QPixmap` damga çizimiyle hızlandırıldı. Çoklu pin vurgusu (`CorePinHighlightOverlay`) büyük korlarda akıcı çalışır.
-- Açılır menü (`QMenu`) köşelerindeki arka plan taşması saydam yüzeyle (`border-radius: 8px`) giderildi. Sağ tık menüleri sadeleştirildi ve yinelenen demet başlığı düzeltildi.
-- Analiz Çıktıları lineer/log eksen geçişi hızlandırıldı. Dairesel demet önizlemesi anahtar düğmeli görünüme taşındı.
-- Telemetri yönetim konsolu açık ve koyu tema destekli yeni arayüzle yenilendi. Sunucu güvenlik sıkılaştırması, istemci hız sınırı, CSP ve Türkçe yerel ayar (`tr_TR.UTF-8`) düzeltmeleri eklendi.
-- Çakışan `CodeEditor.keyPressEvent` tanımı birleştirildi ve kullanılmayan eski yedek dosyalarla ölü kod yolları temizlendi.
+- D6/D4 simetrik boyama ve toplu değiştirme (`1× / D6 / D4 / ∀`), aranabilir Klavye Kısayolları Rehberi (`F1`), canlı Preflight sorun rozeti, yenilenen `UpdateStatusDialog` ve 23 adımlı karşılama turu eklendi.
+- 3B Kontrol Çubuğu (`Half X`, `Quarter`, `X-Ray`, canlı `CONTROL BANKS` göstergesi, `Shift+tık` sorgu) ve tam dikdörtgen viewport'lu Fissionfield Plotter 3B motoru (CAD kenar çizgileri, `Z-Scale`, canlı `pick_3d`, XYZ Triad, `Sections` sürgüleri, adaptif üçgenleme ve ofset tekil demet kesit düzeltmesi) eklendi.
+- Analiz Çıktıları ile Moderation Sweeps arasında geçiş animasyonları, `Esc`/`Alt+Left`/`Alt+Right`/`Ctrl+Tab` kısayolları, varsayılan logaritmik enerji/letarji spektrumu, kalıcı eksen/ölçek tercihleri, çoklu biçim tablo kopyalama (`TSV / CSV / Markdown / LaTeX`), yeni `LaTeX Tablo (booktabs)` diyaloğu ve Publication Studio LaTeX/tema iyileştirmeleri eklendi.
+- Design History üst şeridi `Repository ▾` menüsüyle sadeleştirildi; `Ctrl+F` arama gezinmesi, `Fit` (`Ctrl+0`), pasif düğme açıklamaları ve animasyonlu detay paneli eklendi.
+- Çekirdek ayrıştırıcılar (`dep`, `res`, `det`, `input`, `model_usage`, `model_cache`) hızlandırıldı; Moderation Sweeps, 1280×720 tek satır Analiz Çıktıları araç çubuğu ve ikincil diyaloglar ortak tema ve kenarlıksız açılır oklarla yenilendi.
+- Açılır menü (`QMenu`) köşelerindeki arka plan taşması saydam yüzeyle (`border-radius: 8px`) giderildi. Telemetri yönetim konsolu yenilendi; sunucu güvenlik sıkılaştırması, istemci hız sınırı, CSP, Türkçe yerel ayar (`tr_TR.UTF-8`) düzeltmeleri ve ölü kod temizliği yapıldı.
 
 ## Giriş yapmadan güncelleme
 
